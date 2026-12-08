@@ -89,8 +89,12 @@ def admin_user(db):
     return u
 
 
-def mk_order(db, business_id, key="k", status="PENDING", **kw):
-    """Small helper for tests: a valid minimal order."""
+def mk_order(db, business_id, key=None, status="PENDING", **kw):
+    """Small helper for tests: a valid minimal order.
+
+    key defaults to None (NULL idempotency_key bypasses the unique constraint
+    in MySQL) so tests can create many orders without key collisions.
+    """
     from app.models import Order
     o = Order(
         business_id=business_id,
@@ -106,8 +110,7 @@ def mk_order(db, business_id, key="k", status="PENDING", **kw):
         priority=kw.get("priority", "NORMAL"),
         status=status,
         rejected_agent_ids=kw.get("rejected_agent_ids", []),
-        idempotency_key=kw.get("idempotency_key", key),
-    )
+        idempotency_key=kw.get("idempotency_key", key),    )
     db.add(o)
     db.flush()
     return o

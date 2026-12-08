@@ -61,7 +61,9 @@ def change_status(
         order.agent_id = None
 
     # 3. History row in the SAME transaction (no separate commit here).
-    db.add(
+    #    Appended to order.history (not just db.add) so the ORM collection
+    #    stays consistent within the calling session.
+    order.history.append(
         OrderStatusHistory(
             order_id=order.id,
             from_status=current,
