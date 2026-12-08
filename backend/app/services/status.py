@@ -43,7 +43,24 @@ def change_status(
     current = order.status
 
     if new_status == current:
-        # No-op change: nothing to validate or record.
+        # Same-status call: normally a no-op, BUT an explicit note means the
+        # caller wants the event AUDITED (e.g. a manual reassignment, where
+        # ASSIGNED->ASSIGNED with a new agent is a real change of who holds
+        # the order). Record the history row WITHOUT transition validation
+        # (it is not a transition); never flip agent_id here.
+        if not note:
+            return order
+        order.history.append(
+            OrderStatusHistory(
+                order_id=order.id,
+                from_status=current,
+                to_status=current,
+                changed_by=actor_id,
+                note=note,
+                changed_at=datetime.now(timezone.utc).replace(tzinfo=None),
+            )
+        )
+        db.flush()
         return order
 
     allowed = ALLOWED_TRANSITIONS.get(current, set())

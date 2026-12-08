@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from .config import settings
-from .routers import admin, agent, auth, orders
+from .routers import admin, agent, auth, ai, orders
 from .services.status import InvalidTransition
 
 app = FastAPI(title="Delivery Management System", version="0.1.0")
@@ -43,3 +43,4 @@ app.include_router(auth.router)
 app.include_router(orders.router)
 app.include_router(agent.router)
 app.include_router(admin.router)
+app.include_router(ai.router)

@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from ..constants import (
     ACCEPTED, ACTIVE_STATUSES, ASSIGNED, DELIVERED, DELIVERY_FAILED,
-    PENDING, PICKED_UP, TERMINAL_STATUSES,
+    PENDING, PICKED_UP, PRIORITIES, TERMINAL_STATUSES,
 )
 from ..models import Agent, AssignmentLog, Order, User
 from ..services.assignment import active_order_count
@@ -36,6 +36,26 @@ def _get_agent(db: Session, agent_id: int) -> Agent:
     if agent is None:
         raise AdminActionError(f"Agent #{agent_id} does not exist")
     return agent
+
+
+def validate_reassign(db: Session, order: Order, agent: Agent) -> None:
+    """Pure validation, NO mutation: shared by propose (dry check) and
+    confirm (re-validation right before execution)."""
+    if order.status in TERMINAL_STATUSES:
+        raise AdminActionError(
+            f"Order is {order.status} (terminal) — nothing to reassign"
+        )
+    if order.agent_id == agent.user_id:
+        raise AdminActionError("Order is already assigned to that agent")
+    if not agent.is_available:
+        raise AdminActionError(
+            f"Agent #{agent.user_id} is not available (offline)"
+        )
+    if active_order_count(db, agent.user_id) >= agent.max_active:
+        raise AdminActionError(
+            f"Agent #{agent.user_id} is at capacity "
+            f"({active_order_count(db, agent.user_id)}/{agent.max_active} active)"
+        )
 
 
 def reassign_order(db: Session, order_id: int, new_agent_id: int, admin_id: int) -> Order:
@@ -55,25 +75,8 @@ def reassign_order(db: Session, order_id: int, new_agent_id: int, admin_id: int)
     if order is None:
         raise AdminActionError("Order not found")
 
-    if order.status in TERMINAL_STATUSES:
-        raise AdminActionError(
-            f"Order is {order.status} (terminal) — nothing to reassign"
-        )
-
     agent = _get_agent(db, new_agent_id)
-
-    if order.agent_id == new_agent_id:
-        raise AdminActionError("Order is already assigned to that agent")
-
-    if not agent.is_available:
-        raise AdminActionError(
-            f"Agent #{new_agent_id} is not available (offline)"
-        )
-    if active_order_count(db, new_agent_id) >= agent.max_active:
-        raise AdminActionError(
-            f"Agent #{new_agent_id} is at capacity "
-            f"({active_order_count(db, new_agent_id)}/{agent.max_active} active)"
-        )
+    validate_reassign(db, order, agent)
 
     old_agent_id = order.agent_id
     current = order.status  # ASSIGNED / ACCEPTED / PICKED_UP / PENDING
@@ -116,6 +119,18 @@ def reassign_order(db: Session, order_id: int, new_agent_id: int, admin_id: int)
     return order
 
 
+def validate_priority(db: Session, order: Order, new_priority: str) -> None:
+    """Pure validation, NO mutation — shared by propose + confirm."""
+    if order.status in TERMINAL_STATUSES:
+        raise AdminActionError(
+            f"Order is {order.status} (terminal) — priority cannot change"
+        )
+    if new_priority not in PRIORITIES:
+        raise AdminActionError(f"Unknown priority {new_priority}")
+    if order.priority == new_priority:
+        raise AdminActionError(f"Priority is already {new_priority}")
+
+
 def change_priority(db: Session, order_id: int, new_priority: str, admin_id: int) -> Order:
     """Admin priority change (Section 8). Status is untouched; a history row
     records the priority change for the audit trail (written directly —
@@ -127,13 +142,7 @@ def change_priority(db: Session, order_id: int, new_priority: str, admin_id: int
     order = db.get(Order, order_id)
     if order is None:
         raise AdminActionError("Order not found")
-    if order.status in TERMINAL_STATUSES:
-        raise AdminActionError(
-            f"Order is {order.status} (terminal) — priority cannot change"
-        )
-
-    if order.priority == new_priority:
-        raise AdminActionError(f"Priority is already {new_priority}")
+    validate_priority(db, order, new_priority)
 
     old = order.priority
     order.priority = new_priority

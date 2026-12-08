@@ -90,3 +90,30 @@ export interface PendingAction {
   created_at: string;
   expires_at: string;
 }
+
+// ---- AI assistant (Phase 11) ----
+
+// One turn of the assistant conversation, as held by the client.
+export interface ChatMessage {
+  role: "user" | "assistant";
+  content: string;
+  // Set on assistant turns that carried a proposal card.
+  action?: PendingActionCard;
+}
+
+// Proposal summary returned by POST /ai/chat alongside the reply text.
+export interface PendingActionCard {
+  id: number;
+  type: "REASSIGN" | "CHANGE_PRIORITY";
+  params: Record<string, unknown>;
+  status: "PENDING" | "CONFIRMED" | "CANCELLED" | "FAILED" | "EXPIRED";
+  expires_at: string;
+  // Filled in locally after confirm/cancel with the outcome summary.
+  result?: string;
+}
+
+// POST /ai/chat response.
+export interface ChatResponse {
+  reply: string;
+  pending_action?: PendingActionCard;
+}
