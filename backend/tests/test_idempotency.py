@@ -7,6 +7,20 @@ from app.services.orders import create_order
 from tests.conftest import mk_order as _unused  # noqa: F401 (conftest import check)
 
 
+
+@pytest.fixture(autouse=True)
+def no_seeded_agents(db):
+    """Phase 6: order creation auto-assigns. These tests assume PENDING
+    creation, so hide seeded demo agents inside the test transaction."""
+    from sqlalchemy import delete
+    from app.models import AssignmentLog, Order, Agent, User as U
+    db.execute(delete(AssignmentLog))
+    db.execute(delete(Order))
+    db.execute(delete(Agent))
+    db.execute(delete(U).where(U.role == "agent"))
+    db.flush()
+    yield
+
 def _payload():
     return OrderCreate(
         customer_name="Neha Gupta",
@@ -50,3 +64,9 @@ def test_created_order_starts_pending_with_history(db, business_user):
     assert o.status == "PENDING"
     assert len(o.history) == 1
     assert o.history[0].from_status is None
+
+# Phase 7: the RACING idempotency test (two threads, one key, one order row)
+# lives in tests/test_concurrency.py::test_same_key_concurrent_creates_one_order
+# — it needs real committed data on separate connections, which the
+# shared-transaction fixture here (used by the autouse no_seeded_agents
+# fixture) cannot provide.

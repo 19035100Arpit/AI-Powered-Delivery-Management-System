@@ -66,6 +66,7 @@ class OrderOut(BaseModel):
     expected_at: datetime
     priority: Priority
     status: OrderStatus
+    rejected_agent_ids: list[int] = []
     created_at: datetime
     updated_at: datetime
 

@@ -93,6 +93,5 @@ def cancel_order(
         orders_service.cancel_order(db, order, actor_id=business.id)
         db.commit()
     except (orders_service.CancelNotAllowed, InvalidTransition) as exc:
-        db.rollback()
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     return order

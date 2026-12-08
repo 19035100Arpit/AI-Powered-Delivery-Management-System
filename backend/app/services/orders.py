@@ -94,7 +94,11 @@ def create_order(
     )
     db.flush()
 
-    # Phase 6 will call assignment.assign_order(db, order.id) here.
+    # Section 7 trigger: a fresh order goes straight into the assignment
+    # engine (same transaction). If no agent qualifies it stays PENDING.
+    from .assignment import assign_order  # local import avoids a module cycle
+    assign_order(db, order.id)
+
     return order, True
 
 

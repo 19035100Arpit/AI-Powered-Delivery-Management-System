@@ -43,7 +43,16 @@ export async function api<T>(
   return res.json() as Promise<T>;
 }
 
-// Convenience helpers used across pages
+// Convenience helpers used across pages. apiPost accepts extra headers
+// (e.g. the Idempotency-Key on order creation).
 export const apiGet = <T>(path: string) => api<T>(path);
-export const apiPost = <T>(path: string, body?: unknown) =>
-  api<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
+export const apiPost = <T>(
+  path: string,
+  body?: unknown,
+  headers?: Record<string, string>,
+) =>
+  api<T>(path, {
+    method: "POST",
+    body: body === undefined ? undefined : JSON.stringify(body),
+    headers,
+  });

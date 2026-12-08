@@ -71,6 +71,16 @@ export interface AgentInfo {
   active_orders: number;
 }
 
+// What GET /admin/agents (workload_per_agent) actually returns — no coords.
+export interface AgentWorkload {
+  agent_id: number;
+  name: string;
+  email: string;
+  is_available: boolean;
+  active_orders: number;
+  max_active: number;
+}
+
 export interface PendingAction {
   id: number;
   type: "REASSIGN" | "CHANGE_PRIORITY";

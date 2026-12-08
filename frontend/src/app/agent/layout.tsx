@@ -1,3 +1,7 @@
+// Auth is cookie-based: this segment must never be statically prerendered
+// (a prerendered 307 from a no-cookie request would be served to logged-in users).
+export const dynamic = "force-dynamic";
+
 // Agent dashboard shell (Phase 6/9 add availability toggle + order cards).
 import { redirect } from "next/navigation";
 

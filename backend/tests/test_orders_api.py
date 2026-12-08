@@ -11,6 +11,19 @@ from app.main import app
 from tests.conftest import mk_order
 
 
+@pytest.fixture(autouse=True)
+def no_seeded_agents(db):
+    """Phase 6: order creation auto-assigns. These tests assume PENDING
+    creation, so hide seeded demo agents inside the test transaction."""
+    from sqlalchemy import delete
+    from app.models import AssignmentLog, Order, Agent, User as U
+    db.execute(delete(AssignmentLog))
+    db.execute(delete(Order))
+    db.execute(delete(Agent))
+    db.execute(delete(U).where(U.role == "agent"))
+    db.flush()
+    yield
+
 @pytest.fixture()
 def client(db):
     """TestClient whose dependency override reuses the rolled-back session."""
