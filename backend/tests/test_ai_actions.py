@@ -54,6 +54,34 @@ def _order(db, status="PENDING", agent_id=None, priority="NORMAL"):
 
 # ------------------------------------------------- proposals: validation ----
 
+def test_get_orders_by_status_is_filtered_bounded_and_includes_agent_name(db):
+    admin = _admin(db)
+    agent = _agent(db, 1)
+    _order(db, status="PENDING", priority="URGENT")
+    _order(db, status="PENDING")
+    _order(db, status="ASSIGNED", agent_id=agent.id)
+
+    pending = json.loads(ai_tools.get_orders_by_status(db, admin.id, "PENDING", limit=1))
+    assert pending["total_matches"] == 2
+    assert pending["returned"] == 1
+    assert pending["orders"][0]["status"] == "PENDING"
+    assert pending["orders"][0]["priority"] == "URGENT"
+    assert pending["orders"][0]["agent_name"] is None
+
+    assigned = json.loads(ai_tools.get_orders_by_status(db, admin.id, "ASSIGNED"))
+    assert assigned["total_matches"] == 1
+    assert assigned["orders"][0]["agent_id"] == agent.id
+    assert assigned["orders"][0]["agent_name"] == agent.name
+
+    priority_count = json.loads(ai_tools.count_orders(db, admin.id, priority="URGENT"))
+    assert priority_count["count"] == 1
+
+
+def test_get_orders_by_status_rejects_invalid_status_and_limit(db):
+    admin = _admin(db)
+    assert ai_tools.get_orders_by_status(db, admin.id, "UNKNOWN").startswith("Error:")
+    assert ai_tools.get_orders_by_status(db, admin.id, "PENDING", limit=51).startswith("Error:")
+
 def test_propose_reassign_invalid_agent_no_action(db):
     """Invalid proposals (nonexistent / offline / at-capacity agent) must
     return an error STRING and create NO pending_action row."""
@@ -281,6 +309,41 @@ def test_agent_loop_tool_dispatch_and_final_answer(db, monkeypatch):
     result = agent_loop.run_agent_loop(db, admin.id, [{"role": "user", "content": "how many orders?"}])
     assert result["reply"] == "There is 1 order in total."
     assert result["pending_action_id"] is None
+
+
+def test_agent_loop_dispatches_order_listing_tool(db, monkeypatch):
+    admin = _admin(db, "listing")
+    _order(db, status="PENDING")
+    _order(db, status="CANCELLED")
+
+    calls = {"n": 0}
+
+    def fake_completion(messages, tools=None):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            assert any(
+                tool["function"]["name"] == "get_orders_by_status"
+                for tool in tools
+            )
+            return _StubResponse(_StubMessage(tool_calls=[
+                _StubCall(
+                    "list-1",
+                    "get_orders_by_status",
+                    '{"status":"PENDING","limit":1}',
+                )
+            ]))
+
+        tool_messages = [message for message in messages if message.get("role") == "tool"]
+        result = json.loads(tool_messages[-1]["content"])
+        assert result["total_matches"] == 1
+        assert result["orders"][0]["status"] == "PENDING"
+        return _StubResponse(_StubMessage(content="There is one pending order."))
+
+    monkeypatch.setattr(agent_loop, "chat_completion", fake_completion)
+    result = agent_loop.run_agent_loop(
+        db, admin.id, [{"role": "user", "content": "List pending orders."}]
+    )
+    assert result["reply"] == "There is one pending order."
 
 
 def test_agent_loop_step_limit(db, monkeypatch):

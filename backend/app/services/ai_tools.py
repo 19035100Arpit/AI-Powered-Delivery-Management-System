@@ -1,6 +1,6 @@
 """AI assistant tools (Section 10) — the model's hands.
 
-SIX read-only tools + TWO proposal tools. The proposal tools NEVER touch
+SEVEN read-only tools + TWO proposal tools. The proposal tools NEVER touch
 order data: they validate and, when valid, insert a pending_actions row
 (10-minute expiry). Execution happens ONLY through
 routers/ai.py POST /ai/actions/{id}/confirm, which calls the SAME
@@ -16,7 +16,7 @@ from datetime import timedelta
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from ..constants import TERMINAL_STATUSES
+from ..constants import ORDER_STATUSES, PRIORITIES, TERMINAL_STATUSES
 from ..models import Agent, AssignmentLog, Order, PendingAction, User
 from ..services.assignment import score_candidate, active_order_count, now_utc
 from ..services.admin import AdminActionError
@@ -44,6 +44,48 @@ def count_orders(db: Session, admin_id: int, status: str | None = None,
         stmt = stmt.where(Order.priority == priority)
     n = db.execute(stmt).scalar_one()
     return json.dumps({"count": n, "status": status, "priority": priority})
+
+
+def get_orders_by_status(
+    db: Session, admin_id: int, status: str, limit: int = 25,
+) -> str:
+    """List orders for one status, with a bounded result and total matches."""
+    if status not in ORDER_STATUSES:
+        return f"Error: unknown status {status}"
+    if not 1 <= limit <= 50:
+        return "Error: limit must be between 1 and 50"
+
+    filter_by_status = Order.status == status
+    total_matches = db.execute(
+        select(func.count()).select_from(Order).where(filter_by_status)
+    ).scalar_one()
+    rows = db.execute(
+        select(Order, User.name)
+        .outerjoin(User, Order.agent_id == User.id)
+        .where(filter_by_status)
+        .order_by(Order.expected_at, Order.id)
+        .limit(limit)
+    ).all()
+
+    orders = [
+        {
+            "order_id": order.id,
+            "customer": order.customer_name,
+            "status": order.status,
+            "priority": order.priority,
+            "agent_id": order.agent_id,
+            "agent_name": agent_name,
+            "expected_at": order.expected_at.isoformat(),
+            "delivery_address": order.delivery_address,
+        }
+        for order, agent_name in rows
+    ]
+    return json.dumps({
+        "status": status,
+        "total_matches": total_matches,
+        "returned": len(orders),
+        "orders": orders,
+    })
 
 
 def get_at_risk_orders(db: Session, admin_id: int, limit: int = 10) -> str:
