@@ -3,7 +3,7 @@
 // while sending. Inline validation errors + API errors via toast in parent.
 "use client";
 
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Order } from "@/lib/types";
 
@@ -101,52 +101,52 @@ export function OrderForm({ onCreated }: { onCreated?: (order: Order) => void })
   }
 
   const inputCls =
-    "mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500";
+    "mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-orange-400 focus:ring-4 focus:ring-orange-100";
 
   return (
-    <form onSubmit={submit} className="max-w-lg space-y-4">
+    <form onSubmit={submit} className="space-y-5">
       {apiError && (
-        <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{apiError}</p>
+        <p role="alert" className="rounded-xl border border-rose-100 bg-rose-50 px-4 py-3 text-sm text-rose-700">{apiError}</p>
       )}
 
-      <Field label="Customer name" error={errors.customer_name}>
-        <input className={inputCls} value={form.customer_name} onChange={set("customer_name")} placeholder="Asha Sharma" />
+      <Field id="customer_name" label="Customer name" error={errors.customer_name}>
+        <input id="customer_name" className={inputCls} value={form.customer_name} onChange={set("customer_name")} placeholder="e.g. Asha Sharma" />
       </Field>
 
-      <Field label="Customer phone" error={errors.customer_phone}>
-        <input className={inputCls} value={form.customer_phone} onChange={set("customer_phone")} placeholder="9876543210" />
+      <Field id="customer_phone" label="Customer phone" error={errors.customer_phone}>
+        <input id="customer_phone" type="tel" inputMode="numeric" className={inputCls} value={form.customer_phone} onChange={set("customer_phone")} placeholder="10–15 digits" />
       </Field>
 
-      <Field label="Pickup address" error={errors.pickup_address}>
-        <input className={inputCls} value={form.pickup_address} onChange={set("pickup_address")} placeholder="Connaught Place, Delhi" />
+      <Field id="pickup_address" label="Pickup address" error={errors.pickup_address}>
+        <input id="pickup_address" className={inputCls} value={form.pickup_address} onChange={set("pickup_address")} placeholder="Street, area, city" />
       </Field>
       <div className="grid grid-cols-2 gap-3">
-        <Field label="Pickup lat" error={errors.pickup_lat}>
-          <input className={inputCls} value={form.pickup_lat} onChange={set("pickup_lat")} />
+        <Field id="pickup_lat" label="Pickup latitude" error={errors.pickup_lat}>
+          <input id="pickup_lat" inputMode="decimal" className={inputCls} value={form.pickup_lat} onChange={set("pickup_lat")} />
         </Field>
-        <Field label="Pickup lng" error={errors.pickup_lng}>
-          <input className={inputCls} value={form.pickup_lng} onChange={set("pickup_lng")} />
+        <Field id="pickup_lng" label="Pickup longitude" error={errors.pickup_lng}>
+          <input id="pickup_lng" inputMode="decimal" className={inputCls} value={form.pickup_lng} onChange={set("pickup_lng")} />
         </Field>
       </div>
 
-      <Field label="Delivery address" error={errors.delivery_address}>
-        <input className={inputCls} value={form.delivery_address} onChange={set("delivery_address")} placeholder="Karol Bagh, Delhi" />
+      <Field id="delivery_address" label="Delivery address" error={errors.delivery_address}>
+        <input id="delivery_address" className={inputCls} value={form.delivery_address} onChange={set("delivery_address")} placeholder="Street, area, city" />
       </Field>
       <div className="grid grid-cols-2 gap-3">
-        <Field label="Delivery lat" error={errors.delivery_lat}>
-          <input className={inputCls} value={form.delivery_lat} onChange={set("delivery_lat")} />
+        <Field id="delivery_lat" label="Delivery latitude" error={errors.delivery_lat}>
+          <input id="delivery_lat" inputMode="decimal" className={inputCls} value={form.delivery_lat} onChange={set("delivery_lat")} />
         </Field>
-        <Field label="Delivery lng" error={errors.delivery_lng}>
-          <input className={inputCls} value={form.delivery_lng} onChange={set("delivery_lng")} />
+        <Field id="delivery_lng" label="Delivery longitude" error={errors.delivery_lng}>
+          <input id="delivery_lng" inputMode="decimal" className={inputCls} value={form.delivery_lng} onChange={set("delivery_lng")} />
         </Field>
       </div>
 
-      <div className="grid grid-cols-2 gap-3">
-        <Field label="Expected at" error={errors.expected_at}>
-          <input type="datetime-local" className={inputCls} value={form.expected_at} onChange={set("expected_at")} />
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field id="expected_at" label="Expected delivery time" error={errors.expected_at}>
+          <input id="expected_at" type="datetime-local" className={inputCls} value={form.expected_at} onChange={set("expected_at")} />
         </Field>
-        <Field label="Priority">
-          <select className={inputCls} value={form.priority} onChange={set("priority")}>
+        <Field id="priority" label="Priority">
+          <select id="priority" className={inputCls} value={form.priority} onChange={set("priority")}>
             <option value="NORMAL">NORMAL</option>
             <option value="HIGH">HIGH</option>
             <option value="URGENT">URGENT</option>
@@ -157,28 +157,30 @@ export function OrderForm({ onCreated }: { onCreated?: (order: Order) => void })
       <button
         type="submit"
         disabled={submitting}
-        className="w-full rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+        className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-orange-500 px-4 py-3 text-sm font-semibold text-white shadow-sm shadow-orange-200 transition hover:bg-orange-600 disabled:cursor-not-allowed disabled:opacity-50"
       >
-        {submitting ? "Creating…" : "Create order"}
+        {submitting ? "Creating order…" : "Create order"}
       </button>
     </form>
   );
 }
 
 function Field({
+  id,
   label,
   error,
   children,
 }: {
+  id: string;
   label: string;
   error?: string;
   children: React.ReactNode;
 }) {
   return (
     <div>
-      <label className="text-sm font-medium text-gray-700">{label}</label>
+      <label htmlFor={id} className="text-xs font-semibold text-slate-700">{label}</label>
       {children}
-      {error && <p className="mt-1 text-xs text-red-600">{error}</p>}
+      {error && <p id={`${id}-error`} className="mt-1.5 text-xs text-rose-600">{error}</p>}
     </div>
   );
 }

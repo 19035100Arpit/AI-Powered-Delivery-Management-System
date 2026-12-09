@@ -4,7 +4,8 @@ transaction-rollback fixture; seeded demo agents hidden by the autouse
 no_seeded_agents fixture below.
 """
 import pytest
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 from app.constants import ASSIGNED, PENDING
 from app.services.admin import AdminActionError, change_priority, reassign_order
@@ -113,6 +114,27 @@ def test_delayed_past_expected_at_excludes_terminal(db):
 
     m = admin_metrics(db)
     assert m["delayed_orders"] == 1  # only late_active
+
+
+def test_is_delayed_handles_naive_and_aware_datetimes():
+    now = datetime.now(timezone.utc)
+    expected_future = now + timedelta(hours=2)
+    order = SimpleNamespace(
+        status=PENDING,
+        expected_at=expected_future,
+        pickup_lat=28.6315,
+        pickup_lng=77.2167,
+        delivery_lat=28.6519,
+        delivery_lng=77.19,
+    )
+
+    for expected_at in (expected_future, expected_future.replace(tzinfo=None)):
+        order.expected_at = expected_at
+        for comparison_now in (now, now.replace(tzinfo=None)):
+            assert is_delayed(order, None, comparison_now) is False
+
+    order.expected_at = (now - timedelta(hours=1)).replace(tzinfo=None)
+    assert is_delayed(order, None, now) is True
 
 
 def test_delayed_estimation_pending_vs_agented(db):

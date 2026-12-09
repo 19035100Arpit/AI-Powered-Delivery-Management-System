@@ -29,9 +29,9 @@ export function useToasts() {
 }
 
 const KIND_STYLE: Record<Toast["kind"], string> = {
-  success: "bg-green-600 text-white",
-  error: "bg-red-600 text-white",
-  info: "bg-gray-800 text-white",
+  success: "border-emerald-200 bg-white text-emerald-800",
+  error: "border-rose-200 bg-white text-rose-800",
+  info: "border-slate-200 bg-white text-slate-700",
 };
 
 export function Toasts({
@@ -42,12 +42,12 @@ export function Toasts({
   onDismiss: (id: number) => void;
 }) {
   return (
-    <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2">
+    <div aria-live="polite" className="fixed bottom-4 right-4 z-50 flex w-[min(92vw,360px)] flex-col gap-2">
       {toasts.map((t) => (
         <button
           key={t.id}
           onClick={() => onDismiss(t.id)}
-          className={`rounded-lg px-4 py-2 text-sm shadow-lg ${KIND_STYLE[t.kind]}`}
+          className={`rounded-xl border px-4 py-3 text-left text-xs font-medium shadow-[0_8px_24px_rgba(15,23,42,0.12)] ${KIND_STYLE[t.kind]}`}
         >
           {t.message}
         </button>

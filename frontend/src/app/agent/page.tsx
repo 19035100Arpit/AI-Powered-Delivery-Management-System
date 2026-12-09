@@ -16,6 +16,10 @@ import { apiGet, apiPost, ApiError } from "@/lib/api";
 import { PriorityBadge } from "@/components/PriorityBadge";
 import { StatusBadge } from "@/components/StatusBadge";
 import { Toasts, useToasts } from "@/components/toast";
+import { FeedbackState } from "@/components/FeedbackState";
+import { Icon } from "@/components/Icon";
+import { PageHeading } from "@/components/PageHeading";
+import { formatDateTime } from "@/lib/format";
 
 interface Profile {
   user_id: number;
@@ -31,22 +35,44 @@ export default function AgentDashboardPage() {
   const [busyOrder, setBusyOrder] = useState<number | null>(null);
   const { toasts, push, remove } = useToasts();
 
-  const load = useCallback(async () => {
-    try {
-      const [p, o] = await Promise.all([
+  const requestDashboard = useCallback(
+    () =>
+      Promise.all([
         apiGet<Profile>("/agent/me"),
         apiGet<Order[]>("/agent/orders"),
-      ]);
+      ]),
+    [],
+  );
+
+  const load = useCallback(async () => {
+    try {
+      const [p, o] = await requestDashboard();
       setProfile(p);
       setOrders(o);
     } catch (e) {
       push("error", e instanceof Error ? e.message : "Failed to load");
-    } finally {
-      setLoading(false);
     }
-  }, [push]);
+  }, [push, requestDashboard]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    let active = true;
+    requestDashboard()
+      .then(([nextProfile, nextOrders]) => {
+        if (active) {
+          setProfile(nextProfile);
+          setOrders(nextOrders);
+        }
+      })
+      .catch((e) => {
+        if (active) push("error", e instanceof Error ? e.message : "Failed to load");
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [push, requestDashboard]);
 
   async function toggleAvailability() {
     if (!profile) return;
@@ -76,45 +102,75 @@ export default function AgentDashboardPage() {
     }
   }
 
-  if (loading) return <p className="text-sm text-gray-500">Loading…</p>;
+  if (loading) {
+    return (
+      <FeedbackState
+        kind="loading"
+        title="Loading your deliveries"
+        description="Fetching your profile and assigned orders."
+      />
+    );
+  }
 
   const active = orders.filter((o) => ["ASSIGNED", "ACCEPTED", "PICKED_UP"].includes(o.status));
   const done = orders.filter((o) => !["ASSIGNED", "ACCEPTED", "PICKED_UP"].includes(o.status));
 
   return (
-    <div className="space-y-6">
-      {/* Header: availability toggle */}
-      <div className="flex items-center justify-between rounded-lg border border-gray-200 bg-white p-4 shadow-sm">
-        <div>
-          <h1 className="text-lg font-semibold">My deliveries</h1>
-          <p className="text-sm text-gray-500">
-            {active.length} active · capacity {profile?.max_active}
+    <div className="space-y-7">
+      <PageHeading
+        eyebrow="Agent workspace"
+        title="My deliveries"
+        description="Your assigned orders, delivery steps, and availability."
+        action={
+          <button
+            onClick={toggleAvailability}
+            disabled={!profile}
+            className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-semibold transition ${
+              profile?.is_available
+                ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+            } disabled:cursor-not-allowed disabled:opacity-50`}
+            aria-label={`Set availability ${profile?.is_available ? "offline" : "online"}`}
+          >
+            <span className={`h-2 w-2 rounded-full ${profile?.is_available ? "bg-emerald-500" : "bg-slate-400"}`} />
+            {profile?.is_available ? "Available" : "Offline"} · Change
+          </button>
+        }
+      />
+
+      <section className="grid gap-3 sm:grid-cols-3">
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-[0_3px_14px_rgba(15,23,42,0.035)]">
+          <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-400">Active deliveries</p>
+          <p className="mt-2 text-2xl font-semibold tabular-nums text-slate-900">{active.length}</p>
+        </div>
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-[0_3px_14px_rgba(15,23,42,0.035)]">
+          <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-400">Capacity</p>
+          <p className="mt-2 text-2xl font-semibold tabular-nums text-slate-900">
+            {active.length} <span className="text-base font-medium text-slate-400">/ {profile?.max_active ?? "—"}</span>
           </p>
         </div>
-        <button
-          onClick={toggleAvailability}
-          className={`relative inline-flex h-8 w-16 items-center rounded-full transition-colors ${
-            profile?.is_available ? "bg-green-500" : "bg-gray-300"
-          }`}
-          aria-label="Toggle availability"
-        >
-          <span
-            className={`inline-block h-6 w-6 transform rounded-full bg-white shadow transition-transform ${
-              profile?.is_available ? "translate-x-9" : "translate-x-1"
-            }`}
-          />
-          <span className="absolute left-20 whitespace-nowrap text-sm text-gray-600">
-            {profile?.is_available ? "Online" : "Offline"}
-          </span>
-        </button>
-      </div>
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-[0_3px_14px_rgba(15,23,42,0.035)]">
+          <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-400">Availability</p>
+          <p className={`mt-2 text-lg font-semibold ${profile?.is_available ? "text-emerald-700" : "text-slate-600"}`}>
+            {profile?.is_available ? "Available for work" : "Currently offline"}
+          </p>
+        </div>
+      </section>
 
       <section className="space-y-3">
-        <h2 className="text-sm font-semibold uppercase tracking-wide text-gray-500">Active</h2>
+        <div className="flex items-end justify-between">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">Active deliveries</h2>
+            <p className="mt-1 text-xs text-slate-500">Orders that still need your attention</p>
+          </div>
+          <span className="rounded-full bg-orange-50 px-3 py-1 text-[11px] font-semibold text-orange-700">{active.length}</span>
+        </div>
         {active.length === 0 && (
-          <p className="rounded-lg border border-dashed border-gray-300 p-6 text-center text-sm text-gray-500">
-            No active orders. New assignments appear here automatically.
-          </p>
+          <FeedbackState
+            kind="empty"
+            title="No active deliveries"
+            description="New assignments will appear here when they are sent to you."
+          />
         )}
         {active.map((o) => (
           <OrderCard key={o.id} order={o} busy={busyOrder === o.id} act={act} />
@@ -122,7 +178,17 @@ export default function AgentDashboardPage() {
       </section>
 
       <section className="space-y-3">
-        <h2 className="text-sm font-semibold uppercase tracking-wide text-gray-500">Completed</h2>
+        <div>
+          <h2 className="text-base font-semibold text-slate-900">Other orders</h2>
+          <p className="mt-1 text-xs text-slate-500">Orders outside your active queue</p>
+        </div>
+        {done.length === 0 && (
+          <FeedbackState
+            kind="empty"
+            title="No other orders"
+            description="Completed or closed orders will appear here when available."
+          />
+        )}
         {done.map((o) => (
           <OrderCard key={o.id} order={o} busy={busyOrder === o.id} act={act} />
         ))}
@@ -143,43 +209,52 @@ function OrderCard({
   act: (id: number, path: string, msg: string, body?: unknown) => void;
 }) {
   const btn =
-    "rounded-lg px-3 py-1.5 text-sm font-medium disabled:opacity-50";
+    "rounded-xl px-3.5 py-2 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-50";
   return (
-    <div className="rounded-lg border border-gray-200 bg-white p-4 shadow-sm">
-      <div className="flex flex-wrap items-start justify-between gap-2">
+    <article className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_3px_14px_rgba(15,23,42,0.035)]">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <p className="font-medium">
-            #{order.id} · {order.customer_name}
+          <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-400">Order #{order.id}</p>
+          <p className="mt-1 text-sm font-semibold text-slate-900">{order.customer_name}</p>
+          <p className="mt-1 flex items-center gap-1.5 text-xs text-slate-500">
+            <Icon name="phone" size={13} /> {order.customer_phone}
           </p>
-          <p className="text-xs text-gray-500">{order.customer_phone}</p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <PriorityBadge priority={order.priority} />
           <StatusBadge status={order.status} />
         </div>
       </div>
-      <p className="mt-2 text-sm text-gray-600">
-        {order.pickup_address} → {order.delivery_address}
-      </p>
-      <p className="text-xs text-gray-500">
-        Expected: {new Date(order.expected_at + "Z").toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}
+
+      <div className="mt-4 grid gap-3 rounded-xl bg-slate-50 p-3 sm:grid-cols-2">
+        <p className="flex items-start gap-2 text-xs leading-5 text-slate-600">
+          <Icon name="pin" size={15} className="mt-0.5 shrink-0 text-orange-600" />
+          <span><span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-400">Pickup</span>{order.pickup_address}</span>
+        </p>
+        <p className="flex items-start gap-2 text-xs leading-5 text-slate-600">
+          <Icon name="pin" size={15} className="mt-0.5 shrink-0 text-slate-400" />
+          <span><span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-400">Delivery</span>{order.delivery_address}</span>
+        </p>
+      </div>
+      <p className="mt-3 flex items-center gap-1.5 text-xs text-slate-500">
+        <Icon name="calendar" size={14} /> Expected {formatDateTime(order.expected_at)}
       </p>
 
       {/* Only valid next steps per status (§6 transitions) */}
-      <div className="mt-3 flex flex-wrap gap-2">
+      <div className="mt-4 flex flex-wrap gap-2 border-t border-slate-100 pt-4">
         {order.status === "ASSIGNED" && (
           <>
             <button
               onClick={() => act(order.id, "accept", `Order #${order.id} accepted`)}
               disabled={busy}
-              className={`${btn} bg-green-600 text-white hover:bg-green-700`}
+              className={`${btn} bg-orange-500 text-white hover:bg-orange-600`}
             >
               Accept
             </button>
             <button
               onClick={() => act(order.id, "reject", `Order #${order.id} rejected — returned to pool`)}
               disabled={busy}
-              className={`${btn} border border-gray-300 bg-white text-gray-700 hover:bg-gray-50`}
+              className={`${btn} border border-slate-200 bg-white text-slate-700 hover:bg-slate-50`}
             >
               Reject
             </button>
@@ -189,7 +264,7 @@ function OrderCard({
           <button
             onClick={() => act(order.id, "status", `Order #${order.id} picked up`, { status: "PICKED_UP" })}
             disabled={busy}
-            className={`${btn} bg-purple-600 text-white hover:bg-purple-700`}
+            className={`${btn} bg-orange-500 text-white hover:bg-orange-600`}
           >
             Picked up
           </button>
@@ -199,20 +274,20 @@ function OrderCard({
             <button
               onClick={() => act(order.id, "status", `Order #${order.id} delivered 🎉`, { status: "DELIVERED" })}
               disabled={busy}
-              className={`${btn} bg-green-600 text-white hover:bg-green-700`}
+              className={`${btn} bg-emerald-600 text-white hover:bg-emerald-700`}
             >
               Delivered
             </button>
             <button
               onClick={() => act(order.id, "status", `Order #${order.id} marked failed`, { status: "DELIVERY_FAILED" })}
               disabled={busy}
-              className={`${btn} bg-red-600 text-white hover:bg-red-700`}
+              className={`${btn} border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100`}
             >
               Delivery failed
             </button>
           </>
         )}
       </div>
-    </div>
+    </article>
   );
 }

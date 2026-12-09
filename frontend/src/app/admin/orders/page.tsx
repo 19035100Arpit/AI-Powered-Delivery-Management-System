@@ -15,6 +15,9 @@ import { StatusTimeline } from "@/components/StatusTimeline";
 import { PriorityBadge } from "@/components/PriorityBadge";
 import { StatusBadge } from "@/components/StatusBadge";
 import { Toasts, useToasts } from "@/components/toast";
+import { Icon } from "@/components/Icon";
+import { PageHeading } from "@/components/PageHeading";
+import { formatDateTime } from "@/lib/format";
 
 const STATUSES = ["PENDING", "ASSIGNED", "ACCEPTED", "PICKED_UP", "DELIVERED", "CANCELLED", "DELIVERY_FAILED"];
 const PRIORITIES = ["NORMAL", "HIGH", "URGENT"];
@@ -39,22 +42,41 @@ export default function AdminOrdersPage() {
     return () => clearTimeout(t);
   }, [q]);
 
+  const requestOrders = useCallback(async () => {
+    const params = new URLSearchParams({ page: String(page), page_size: "10" });
+    if (debouncedQ) params.set("q", debouncedQ);
+    if (status) params.set("status", status);
+    if (priority) params.set("priority", priority);
+    return apiGet<Paginated<Order>>(`/admin/orders?${params}`);
+  }, [page, debouncedQ, status, priority]);
+
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const params = new URLSearchParams({ page: String(page), page_size: "10" });
-      if (debouncedQ) params.set("q", debouncedQ);
-      if (status) params.set("status", status);
-      if (priority) params.set("priority", priority);
-      setData(await apiGet<Paginated<Order>>(`/admin/orders?${params}`));
+      setData(await requestOrders());
     } catch (e) {
       push("error", e instanceof Error ? e.message : "Failed to load");
     } finally {
       setLoading(false);
     }
-  }, [page, debouncedQ, status, priority, push]);
+  }, [requestOrders, push]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    let active = true;
+    requestOrders()
+      .then((orders) => {
+        if (active) setData(orders);
+      })
+      .catch((e) => {
+        if (active) push("error", e instanceof Error ? e.message : "Failed to load");
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [requestOrders, push]);
 
   async function openDetail(order: Order) {
     try {
@@ -75,74 +97,94 @@ export default function AdminOrdersPage() {
     }
   }
 
-  const selectCls =
-    "rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:outline-none";
+  const controlCls =
+    "h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 outline-none transition focus:border-orange-400 focus:ring-4 focus:ring-orange-100";
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <h1 className="text-xl font-semibold">All orders</h1>
-        <a href="/admin" className="text-sm text-blue-600 hover:underline">← Dashboard</a>
-      </div>
+    <div className="space-y-6">
+      <PageHeading
+        eyebrow="Order management"
+        title="All orders"
+        description="Search, review, and manage delivery activity across the operation."
+      />
 
-      <div className="flex flex-wrap gap-2">
-        <input
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          placeholder="Search customer, phone, address or #id…"
-          className="w-72 rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none"
-        />
-        <select className={selectCls} value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }}>
-          <option value="">All statuses</option>
-          {STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
-        </select>
-        <select className={selectCls} value={priority} onChange={(e) => { setPriority(e.target.value); setPage(1); }}>
-          <option value="">All priorities</option>
-          {PRIORITIES.map((p) => <option key={p} value={p}>{p}</option>)}
-        </select>
-      </div>
+      <section className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-[0_3px_14px_rgba(15,23,42,0.035)] sm:p-5">
+        <div className="grid gap-3 md:grid-cols-[minmax(220px,1fr)_190px_180px]">
+          <label className="relative block">
+            <span className="sr-only">Search orders</span>
+            <Icon name="search" size={17} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input
+              value={q}
+              onChange={(e) => { setLoading(true); setQ(e.target.value); }}
+              placeholder="Search customer, phone, address or #id"
+              className={`${controlCls} w-full pl-10`}
+            />
+          </label>
+          <label>
+            <span className="sr-only">Filter by status</span>
+            <select className={`${controlCls} w-full`} value={status} onChange={(e) => { setLoading(true); setStatus(e.target.value); setPage(1); }}>
+              <option value="">All statuses</option>
+              {STATUSES.map((s) => <option key={s} value={s}>{s.replace("_", " ")}</option>)}
+            </select>
+          </label>
+          <label>
+            <span className="sr-only">Filter by priority</span>
+            <select className={`${controlCls} w-full`} value={priority} onChange={(e) => { setLoading(true); setPriority(e.target.value); setPage(1); }}>
+              <option value="">All priorities</option>
+              {PRIORITIES.map((p) => <option key={p} value={p}>{p}</option>)}
+            </select>
+          </label>
+        </div>
+      </section>
 
-      <OrderTable data={data} page={page} onPage={setPage} onOpen={openDetail} loading={loading} />
+      <OrderTable data={data} page={page} onPage={(next) => { setLoading(true); setPage(next); }} onOpen={openDetail} loading={loading} />
 
       {/* Detail modal: info + reassign/priority actions + timeline */}
       {detail && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center p-4">
-          <div className="absolute inset-0 bg-black/30" onClick={() => setDetail(null)} />
-          <div className="relative max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-lg bg-white p-6 shadow-xl">
-            <div className="flex items-start justify-between">
+        <div className="fixed inset-0 z-40 flex items-center justify-center p-3 sm:p-6">
+          <button aria-label="Close order detail" className="absolute inset-0 bg-slate-950/45 backdrop-blur-[2px]" onClick={() => setDetail(null)} />
+          <div className="relative max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-3xl border border-slate-200 bg-white p-5 shadow-2xl sm:p-7">
+            <div className="flex items-start justify-between gap-4">
               <div>
-                <h2 className="text-lg font-semibold">Order #{detail.id}</h2>
-                <p className="text-sm text-gray-500">
+                <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-orange-600">Order detail</p>
+                <h2 className="mt-1 text-xl font-semibold tracking-tight text-slate-900">#{detail.id}</h2>
+                <p className="mt-1 text-sm text-slate-500">
                   {detail.customer_name} · {detail.customer_phone}
                 </p>
               </div>
-              <button onClick={() => setDetail(null)} className="rounded p-1 text-gray-400 hover:bg-gray-100" aria-label="Close">✕</button>
+              <button onClick={() => setDetail(null)} className="rounded-xl border border-slate-200 p-2 text-slate-500 hover:bg-slate-50" aria-label="Close">
+                <Icon name="close" size={18} />
+              </button>
             </div>
-            <div className="mt-3 flex gap-2">
+            <div className="mt-4 flex flex-wrap gap-2">
               <StatusBadge status={detail.status} />
               <PriorityBadge priority={detail.priority} />
-              <span className="text-sm text-gray-500">
+              <span className="inline-flex items-center rounded-full bg-slate-50 px-3 py-1 text-[11px] font-medium text-slate-600">
                 Agent: {detail.agent_id ? `#${detail.agent_id}` : "none"}
               </span>
             </div>
-            <dl className="mt-3 space-y-1 text-sm">
-              <p><span className="text-gray-500">Pickup:</span> {detail.pickup_address}</p>
-              <p><span className="text-gray-500">Delivery:</span> {detail.delivery_address}</p>
-              <p><span className="text-gray-500">Expected:</span> {new Date(detail.expected_at + "Z").toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}</p>
+            <dl className="mt-5 space-y-3 rounded-2xl bg-slate-50 p-4 text-sm">
+              <div><dt className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Pickup</dt><dd className="mt-1 text-slate-700">{detail.pickup_address}</dd></div>
+              <div><dt className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Delivery</dt><dd className="mt-1 text-slate-700">{detail.delivery_address}</dd></div>
+              <div className="flex items-center gap-2 text-xs text-slate-500">
+                <Icon name="calendar" size={15} />
+                <dt className="font-medium">Expected</dt>
+                <dd>{formatDateTime(detail.expected_at)}</dd>
+              </div>
             </dl>
 
             <div className="mt-4 flex flex-wrap gap-2">
               <button
                 onClick={() => { setDetail(null); setReassignTarget(detail); }}
                 disabled={["DELIVERED", "CANCELLED", "DELIVERY_FAILED"].includes(detail.status)}
-                className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40"
+                className="rounded-xl bg-orange-500 px-4 py-2.5 text-xs font-semibold text-white hover:bg-orange-600 disabled:opacity-40"
                 title={["DELIVERED", "CANCELLED", "DELIVERY_FAILED"].includes(detail.status) ? "Terminal order — nothing to reassign" : ""}
               >
                 Reassign
               </button>
               {CHANGEABLE.has(detail.status) && (
                 <select
-                  className={selectCls}
+                  className={`${controlCls} min-w-48`}
                   value={detail.priority}
                   onChange={(e) => changePriority(detail.id, e.target.value)}
                 >
@@ -151,7 +193,7 @@ export default function AdminOrdersPage() {
               )}
             </div>
 
-            <h3 className="mt-5 text-sm font-semibold text-gray-700">Status timeline</h3>
+            <h3 className="mt-6 text-sm font-semibold text-slate-800">Status timeline</h3>
             <div className="mt-3">
               <StatusTimeline history={detail.history} />
             </div>
@@ -160,6 +202,7 @@ export default function AdminOrdersPage() {
       )}
 
       <ReassignDialog
+        key={reassignTarget?.id ?? "closed"}
         order={reassignTarget}
         onClose={() => setReassignTarget(null)}
         onReassigned={(msg) => { push("success", msg); load(); }}

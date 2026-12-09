@@ -1,6 +1,7 @@
 // Vertical status timeline for the order detail drawer. Renders the
 // backend's order_status_history rows oldest-first with notes.
-import { StatusHistoryEntry } from "@/lib/types";
+import type { StatusHistoryEntry } from "@/lib/types";
+import { formatDateTime } from "@/lib/format";
 
 const COLOR: Record<string, string> = {
   PENDING: "bg-amber-500",
@@ -12,32 +13,25 @@ const COLOR: Record<string, string> = {
   DELIVERY_FAILED: "bg-red-500",
 };
 
-function fmt(iso: string) {
-  return new Date(iso + "Z").toLocaleString("en-IN", {
-    dateStyle: "medium",
-    timeStyle: "short",
-  });
-}
-
 export function StatusTimeline({ history }: { history: StatusHistoryEntry[] }) {
   // Backend returns newest-first; display oldest-first (a timeline reads down).
   const rows = [...history].reverse();
   if (rows.length === 0) {
-    return <p className="text-sm text-gray-500">No history yet.</p>;
+    return <p className="rounded-xl bg-slate-50 p-4 text-sm text-slate-500">No history yet.</p>;
   }
   return (
-    <ol className="relative border-l border-gray-200 space-y-4 ml-2">
+    <ol className="relative ml-2 space-y-5 border-l border-slate-200">
       {rows.map((h) => (
-        <li key={h.id} className="ml-4">
+        <li key={h.id} className="relative ml-5 pb-1">
           <span
-            className={`absolute -left-1.5 h-3 w-3 rounded-full ${COLOR[h.to_status] ?? "bg-gray-300"}`}
+            className={`absolute -left-[27px] top-1 h-3 w-3 rounded-full border-2 border-white ring-1 ring-slate-200 ${COLOR[h.to_status] ?? "bg-slate-300"}`}
           />
-          <p className="text-sm font-medium">
+          <p className="text-xs font-semibold text-slate-800">
             {h.from_status ? `${h.from_status} → ` : ""}
             {h.to_status}
           </p>
-          <p className="text-xs text-gray-500">{fmt(h.changed_at)}</p>
-          {h.note && <p className="text-xs text-gray-600 mt-0.5">{h.note}</p>}
+          <p className="mt-1 text-[11px] text-slate-400">{formatDateTime(h.changed_at)}</p>
+          {h.note && <p className="mt-1 text-xs leading-5 text-slate-500">{h.note}</p>}
         </li>
       ))}
     </ol>

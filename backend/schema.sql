@@ -6,7 +6,8 @@
 -- ============================================================================
 
 -- ----------------------------------------------------------------------------
--- Enums (Postgres native types; the SQLAlchemy models mirror these as
+-- Enum-like values are stored as VARCHAR columns.
+-- CHECK constraints enforce valid values at the column level.
 -- validated strings so the app code stays portable across databases).
 -- ----------------------------------------------------------------------------
 DO $$ BEGIN

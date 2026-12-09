@@ -4,13 +4,18 @@
 
 import { ChatPanel } from "@/components/ChatPanel";
 import { useToasts, Toasts } from "@/components/toast";
+import { PageHeading } from "@/components/PageHeading";
 
 export default function AssistantPage() {
   const { toasts, push, remove } = useToasts();
 
   return (
-    <div className="mx-auto max-w-3xl">
-      <h1 className="mb-4 text-xl font-semibold">AI Assistant</h1>
+    <div className="mx-auto max-w-5xl">
+      <PageHeading
+        eyebrow="Admin tools"
+        title="AI operations assistant"
+        description="Ask about current orders and agent workloads. Proposed changes require your confirmation."
+      />
       <ChatPanel pushToast={push} />
       <Toasts toasts={toasts} onDismiss={remove} />
     </div>

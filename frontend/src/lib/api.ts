@@ -15,12 +15,12 @@ export async function api<T>(
   options: RequestInit = {},
 ): Promise<T> {
   const res = await fetch(`/api${path}`, {
-    credentials: "include", // send the session cookie
+    ...options,
+    credentials: options.credentials ?? "include", // send the session cookie
     headers: {
       "Content-Type": "application/json",
       ...(options.headers ?? {}),
     },
-    ...options,
   });
 
   if (!res.ok) {

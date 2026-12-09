@@ -1,0 +1,2499 @@
+﻿FRONTEND SOURCE CODE REVIEW
+
+
+========== C:\Users\lenovo\Desktop\AI-Powered-Delivery-Management-System\frontend\src\middleware.ts ==========
+
+// Role-based route protection.
+//
+// Runs on the EDGE before every page render. We cannot call the backend's
+// /auth/me from here (the middleware runtime has no cookie-forwarding fetch
+// to the rewrite target we can trust for perf), so we decode the JWT payload
+// locally â€” reading is safe; verification happens server-side on every API
+// call anyway. An expired/tampered token simply fails this decode and the
+// user is redirected to /login.
+import { NextRequest, NextResponse } from "next/server";
+
+const ROLE_HOME: Record<string, string> = {
+  admin: "/admin",
+  business: "/business",
+  agent: "/agent",
+};
+
+// Pages a role may access: its own subtree (+ shared login page).
+function allowedFor(role: string, path: string): boolean {
+  if (path.startsWith("/login")) return true;
+  const home = ROLE_HOME[role];
+  return home !== undefined && (path === home || path.startsWith(home + "/"));
+}
+
+export default function middleware(req: NextRequest) {
+  const { pathname } = req.nextUrl;
+
+  // Decode the session JWT payload (no signature check here â€” that happens
+  // server-side on every API call; this is UX-level routing only).
+  const token = req.cookies.get("dms_session")?.value;
+  let role: string | null = null;
+  if (token) {
+    try {
+      const payload = JSON.parse(atob(token.split(".")[1]));
+      // exp is a UNIX timestamp in seconds
+      if (typeof payload.exp === "number" && payload.exp * 1000 > Date.now()) {
+        role = payload.role ?? null;
+      }
+    } catch {
+      role = null; // malformed token
+    }
+  }
+
+  // Already on /login: if logged in, bounce to the role home.
+  if (pathname === "/login") {
+    if (role) {
+      return NextResponse.redirect(new URL(ROLE_HOME[role], req.url));
+    }
+    return NextResponse.next();
+  }
+
+  // Any protected page without a valid session â†’ login.
+  if (!role) {
+    return NextResponse.redirect(new URL("/login", req.url));
+  }
+
+  // Valid session but wrong area (e.g. business visiting /admin) â†’ own home.
+  if (!allowedFor(role, pathname)) {
+    return NextResponse.redirect(new URL(ROLE_HOME[role], req.url));
+  }
+
+  return NextResponse.next();
+}
+
+export const config = {
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|api/).*)"],
+};
+
+
+
+========== C:\Users\lenovo\Desktop\AI-Powered-Delivery-Management-System\frontend\src\app\globals.css ==========
+
+@import "tailwindcss";
+
+:root {
+  --background: #ffffff;
+  --foreground: #171717;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #0a0a0a;
+    --foreground: #ededed;
+  }
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: Arial, Helvetica, sans-serif;
+}
+
+
+
+========== C:\Users\lenovo\Desktop\AI-Powered-Delivery-Management-System\frontend\src\app\layout.tsx ==========
+
+import type { Metadata } from "next";
+import { Geist, Geist_Mono } from "next/font/google";
+import "./globals.css";
+
+const geistSans = Geist({
+  variable: "--font-geist-sans",
+  subsets: ["latin"],
+});
+
+const geistMono = Geist_Mono({
+  variable: "--font-geist-mono",
+  subsets: ["latin"],
+});
+
+export const metadata: Metadata = {
+  title: "Delivery Management System",
+  description: "Multi-user delivery management",
+};
+
+export default function RootLayout({ children }: LayoutProps<"/">) {
+  return (
+    <html
+      lang="en"
+      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+    >
+      <body className="min-h-full flex flex-col">{children}</body>
+    </html>
+  );
+}
+
+
+
+========== C:\Users\lenovo\Desktop\AI-Powered-Delivery-Management-System\frontend\src\app\page.tsx ==========
+
+// Root page: redirects the logged-in user to their role dashboard.
+import { redirect } from "next/navigation";
+
+import { getSessionUser, homeFor } from "@/lib/auth";
+
+export default async function RootPage() {
+  const user = await getSessionUser();
+  redirect(user ? homeFor(user.role) : "/login");
+}
+
+
+
+========== C:\Users\lenovo\Desktop\AI-Powered-Delivery-Management-System\frontend\src\app\admin\layout.tsx ==========
+
+// Auth is cookie-based: this segment must never be statically prerendered
+// (a prerendered 307 from a no-cookie request would be served to logged-in users).
+export const dynamic = "force-dynamic";
+
+// Admin dashboard shell (Phase 9 fills in nav + metrics content).
+import { redirect } from "next/navigation";
+
+import { getSessionUser } from "@/lib/auth";
+
+export default async function AdminLayout({ children }: { children: React.ReactNode }) {
+  const user = await getSessionUser();
+  // Server-side re-check (middleware already guards, this is defence in depth).
+  if (!user || user.role !== "admin") redirect("/login");
+
+  return (
+    <div className="min-h-screen bg-slate-50">
+      <header className="bg-white border-b px-6 py-3 flex items-center justify-between">
+        <span className="font-semibold">Delivery Management â€” Admin</span>
+        <span className="text-sm text-slate-500">{user.name}</span>
+      </header>
+      <main className="p-6">{children}</main>
+    </div>
+  );
+}
+
+
+
+========== C:\Users\lenovo\Desktop\AI-Powered-Delivery-Management-System\frontend\src\app\admin\page.tsx ==========
+
+
+// Admin dashboard: the 8 metric cards + per-agent workload table (Â§11).
+"use client";
+
+// Never prerender: dashboards are cookie-authed and must hit middleware every request.
+export const dynamic = "force-dynamic";
+
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import { apiGet } from "@/lib/api";
+import { AgentWorkload } from "@/lib/types";
+import { MetricCard } from "@/components/MetricCard";
+import { AgentWorkloadTable } from "@/components/AgentWorkloadTable";
+
+interface Metrics {
+  total_orders: number;
+  pending_orders: number;
+  active_orders: number;
+  completed_orders: number;
+  failed_orders: number;
+  delayed_orders: number;
+  available_agents: number;
+  workload: AgentWorkload[];
+}
+
+export default function AdminDashboardPage() {
+  const [m, setM] = useState<Metrics | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    apiGet<Metrics>("/admin/metrics").then(setM).catch((e) => setError(e.message));
+  }, []);
+
+  if (error) return <p className="text-sm text-red-600">{error}</p>;
+  if (!m) return <p className="text-sm text-gray-500">Loading metricsâ€¦</p>;
+
+  return (
+    <div className="space-y-6">
+      <div className="flex items-center justify-between">
+        <h1 className="text-xl font-semibold">Operations overview</h1>
+        <div className="flex gap-3 text-sm">
+          <Link href="/admin/orders" className="rounded-lg bg-blue-600 px-4 py-2 font-medium text-white hover:bg-blue-700">
+            Orders
+          </Link>
+          <Link href="/admin/agents" className="rounded-lg border border-gray-300 bg-white px-4 py-2 font-medium hover:bg-gray-50">
+            Agents & businesses
+          </Link>
+        </div>
+      </div>
+
+      {/* Metric cards â€” tone highlights problems */}
+      <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+        <MetricCard label="Total orders" value={m.total_orders} />
+        <MetricCard label="Pending" value={m.pending_orders} tone="warning" />
+        <MetricCard label="Active" value={m.active_orders} />
+        <MetricCard label="Completed" value={m.completed_orders} tone="success" />
+        <MetricCard label="Failed / cancelled" value={m.failed_orders} tone="danger" />
+        <MetricCard label="Delayed" value={m.delayed_orders} tone={m.delayed_orders > 0 ? "danger" : "default"} />
+        <MetricCard label="Agents online" value={m.available_agents} tone="success" />
+        <MetricCard label="Agents total" value={m.workload.length} />
+      </div>
+
+      <div>
+        <h2 className="mb-3 text-lg font-semibold">Agent workload</h2>
+        <AgentWorkloadTable agents={m.workload} />
+      </div>
+    </div>
+  );
+}
+
+
+
+========== C:\Users\lenovo\Desktop\AI-Powered-Delivery-Management-System\frontend\src\app\admin\agents\page.tsx ==========
+
+
+// Admin: agents (workload + availability) and businesses lists (Â§8/Â§11).
+"use client";
+
+// Never prerender: dashboards are cookie-authed and must hit middleware every request.
+export const dynamic = "force-dynamic";
+
+import { useEffect, useState } from "react";
+import { apiGet } from "@/lib/api";
+import { AgentWorkloadTable } from "@/components/AgentWorkloadTable";
+import { AgentWorkload } from "@/lib/types";
+
+interface Business {
+  id: number;
+  email: string;
+  name: string;
+  role: string;
+}
+
+export default function AdminAgentsPage() {
+  const [agents, setAgents] = useState<AgentWorkload[] | null>(null);
+  const [businesses, setBusinesses] = useState<Business[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    Promise.all([
+      apiGet<AgentWorkload[]>("/admin/agents"),
+      apiGet<Business[]>("/admin/businesses"),
+    ])
+      .then(([a, b]) => { setAgents(a); setBusinesses(b); })
+      .catch((e) => setError(e instanceof Error ? e.message : "Failed to load"));
+  }, []);
+
+  if (error) return <p className="text-sm text-red-600">{error}</p>;
+  if (!agents || !businesses) return <p className="text-sm text-gray-500">Loadingâ€¦</p>;
+
+  return (
+    <div className="space-y-8">
+      <div className="flex items-center justify-between">
+        <h1 className="text-xl font-semibold">Agents & businesses</h1>
+        <a href="/admin" className="text-sm text-blue-600 hover:underline">â† Dashboard</a>
+      </div>
+
+      <section>
+        <h2 className="mb-3 text-lg font-semibold">Agents ({agents.length})</h2>
+        <AgentWorkloadTable agents={agents} />
+      </section>
+
+      <section>
+        <h2 className="mb-3 text-lg font-semibold">Businesses ({businesses.length})</h2>
+        <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white shadow-sm">
+          <table className="min-w-full text-sm">
+            <thead className="bg-gray-50 text-left text-gray-500">
+              <tr>
+                <th className="px-4 py-2 font-medium">#</th>
+                <th className="px-4 py-2 font-medium">Name</th>
+                <th className="px-4 py-2 font-medium">Email</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {businesses.map((b) => (
+                <tr key={b.id}>
+                  <td className="px-4 py-2 font-mono text-xs">{b.id}</td>
+                  <td className="px-4 py-2 font-medium">{b.name}</td>
+                  <td className="px-4 py-2 text-gray-600">{b.email}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+
+
+========== C:\Users\lenovo\Desktop\AI-Powered-Delivery-Management-System\frontend\src\app\admin\assistant\page.tsx ==========
+
+// Admin assistant page (Phase 11): the chat UI with proposal confirm cards.
+// Role-guarded by middleware + the admin layout (server-side re-check).
+"use client";
+
+import { ChatPanel } from "@/components/ChatPanel";
+import { useToasts, Toasts } from "@/components/toast";
+
+export default function AssistantPage() {
+  const { toasts, push, remove } = useToasts();
+
+  return (
+    <div className="mx-auto max-w-3xl">
+      <h1 className="mb-4 text-xl font-semibold">AI Assistant</h1>
+      <ChatPanel pushToast={push} />
+      <Toasts toasts={toasts} onDismiss={remove} />
+    </div>
+  );
+}
+
+
+
+========== C:\Users\lenovo\Desktop\AI-Powered-Delivery-Management-System\frontend\src\app\admin\orders\page.tsx ==========
+
+
+// Admin: all orders â€” filters, search, pagination, detail view, Reassign
+// dialog and priority change (Â§8/Â§11).
+"use client";
+
+// Never prerender: dashboards are cookie-authed and must hit middleware every request.
+export const dynamic = "force-dynamic";
+
+import { useCallback, useEffect, useState } from "react";
+import { Order, OrderDetail, Paginated } from "@/lib/types";
+import { apiGet, apiPost, ApiError } from "@/lib/api";
+import { OrderTable } from "@/components/OrderTable";
+import { ReassignDialog } from "@/components/ReassignDialog";
+import { StatusTimeline } from "@/components/StatusTimeline";
+import { PriorityBadge } from "@/components/PriorityBadge";
+import { StatusBadge } from "@/components/StatusBadge";
+import { Toasts, useToasts } from "@/components/toast";
+
+const STATUSES = ["PENDING", "ASSIGNED", "ACCEPTED", "PICKED_UP", "DELIVERED", "CANCELLED", "DELIVERY_FAILED"];
+const PRIORITIES = ["NORMAL", "HIGH", "URGENT"];
+// Priority change allowed on non-terminal orders (Â§8).
+const CHANGEABLE = new Set(["PENDING", "ASSIGNED", "ACCEPTED", "PICKED_UP"]);
+
+export default function AdminOrdersPage() {
+  const [data, setData] = useState<Paginated<Order> | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(1);
+  const [q, setQ] = useState("");
+  const [debouncedQ, setDebouncedQ] = useState("");
+  const [status, setStatus] = useState("");
+  const [priority, setPriority] = useState("");
+
+  const [reassignTarget, setReassignTarget] = useState<Order | null>(null);
+  const [detail, setDetail] = useState<OrderDetail | null>(null);
+  const { toasts, push, remove } = useToasts();
+
+  useEffect(() => {
+    const t = setTimeout(() => { setDebouncedQ(q); setPage(1); }, 350);
+    return () => clearTimeout(t);
+  }, [q]);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const params = new URLSearchParams({ page: String(page), page_size: "10" });
+      if (debouncedQ) params.set("q", debouncedQ);
+      if (status) params.set("status", status);
+      if (priority) params.set("priority", priority);
+      setData(await apiGet<Paginated<Order>>(`/admin/orders?${params}`));
+    } catch (e) {
+      push("error", e instanceof Error ? e.message : "Failed to load");
+    } finally {
+      setLoading(false);
+    }
+  }, [page, debouncedQ, status, priority, push]);
+
+  useEffect(() => { load(); }, [load]);
+
+  async function openDetail(order: Order) {
+    try {
+      setDetail(await apiGet<OrderDetail>(`/admin/orders/${order.id}`));
+    } catch (e) {
+      push("error", e instanceof Error ? e.message : "Failed to load detail");
+    }
+  }
+
+  async function changePriority(orderId: number, next: string) {
+    try {
+      await apiPost(`/admin/orders/${orderId}/priority`, { priority: next });
+      push("success", `Order #${orderId} priority â†’ ${next}`);
+      if (detail?.id === orderId) openDetail({ id: orderId } as Order);
+      load();
+    } catch (e) {
+      push("error", e instanceof ApiError ? e.message : "Priority change failed");
+    }
+  }
+
+  const selectCls =
+    "rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:outline-none";
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <h1 className="text-xl font-semibold">All orders</h1>
+        <a href="/admin" className="text-sm text-blue-600 hover:underline">â† Dashboard</a>
+      </div>
+
+      <div className="flex flex-wrap gap-2">
+        <input
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          placeholder="Search customer, phone, address or #idâ€¦"
+          className="w-72 rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none"
+        />
+        <select className={selectCls} value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }}>
+          <option value="">All statuses</option>
+          {STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
+        </select>
+        <select className={selectCls} value={priority} onChange={(e) => { setPriority(e.target.value); setPage(1); }}>
+          <option value="">All priorities</option>
+          {PRIORITIES.map((p) => <option key={p} value={p}>{p}</option>)}
+        </select>
+      </div>
+
+      <OrderTable data={data} page={page} onPage={setPage} onOpen={openDetail} loading={loading} />
+
+      {/* Detail modal: info + reassign/priority actions + timeline */}
+      {detail && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center p-4">
+          <div className="absolute inset-0 bg-black/30" onClick={() => setDetail(null)} />
+          <div className="relative max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-lg bg-white p-6 shadow-xl">
+            <div className="flex items-start justify-between">
+              <div>
+                <h2 className="text-lg font-semibold">Order #{detail.id}</h2>
+                <p className="text-sm text-gray-500">
+                  {detail.customer_name} Â· {detail.customer_phone}
+                </p>
+              </div>
+              <button onClick={() => setDetail(null)} className="rounded p-1 text-gray-400 hover:bg-gray-100" aria-label="Close">âœ•</button>
+            </div>
+            <div className="mt-3 flex gap-2">
+              <StatusBadge status={detail.status} />
+              <PriorityBadge priority={detail.priority} />
+              <span className="text-sm text-gray-500">
+                Agent: {detail.agent_id ? `#${detail.agent_id}` : "none"}
+              </span>
+            </div>
+            <dl className="mt-3 space-y-1 text-sm">
+              <p><span className="text-gray-500">Pickup:</span> {detail.pickup_address}</p>
+              <p><span className="text-gray-500">Delivery:</span> {detail.delivery_address}</p>
+              <p><span className="text-gray-500">Expected:</span> {new Date(detail.expected_at + "Z").toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}</p>
+            </dl>
+
+            <div className="mt-4 flex flex-wrap gap-2">
+              <button
+                onClick={() => { setDetail(null); setReassignTarget(detail); }}
+                disabled={["DELIVERED", "CANCELLED", "DELIVERY_FAILED"].includes(detail.status)}
+                className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-40"
+                title={["DELIVERED", "CANCELLED", "DELIVERY_FAILED"].includes(detail.status) ? "Terminal order â€” nothing to reassign" : ""}
+              >
+                Reassign
+              </button>
+              {CHANGEABLE.has(detail.status) && (
+                <select
+                  className={selectCls}
+                  value={detail.priority}
+                  onChange={(e) => changePriority(detail.id, e.target.value)}
+                >
+                  {PRIORITIES.map((p) => <option key={p} value={p}>Priority: {p}</option>)}
+                </select>
+              )}
+            </div>
+
+            <h3 className="mt-5 text-sm font-semibold text-gray-700">Status timeline</h3>
+            <div className="mt-3">
+              <StatusTimeline history={detail.history} />
+            </div>
+          </div>
+        </div>
+      )}
+
+      <ReassignDialog
+        order={reassignTarget}
+        onClose={() => setReassignTarget(null)}
+        onReassigned={(msg) => { push("success", msg); load(); }}
+      />
+      <Toasts toasts={toasts} onDismiss={remove} />
+    </div>
+  );
+}
+
+
+
+========== C:\Users\lenovo\Desktop\AI-Powered-Delivery-Management-System\frontend\src\app\agent\layout.tsx ==========
+
+// Auth is cookie-based: this segment must never be statically prerendered
+// (a prerendered 307 from a no-cookie request would be served to logged-in users).
+export const dynamic = "force-dynamic";
+
+// Agent dashboard shell (Phase 6/9 add availability toggle + order cards).
+import { redirect } from "next/navigation";
+
+import { getSessionUser } from "@/lib/auth";
+
+export default async function AgentLayout({ children }: { children: React.ReactNode }) {
+  const user = await getSessionUser();
+  if (!user || user.role !== "agent") redirect("/login");
+
+  return (
+    <div className="min-h-screen bg-slate-50">
+      <header className="bg-white border-b px-6 py-3 flex items-center justify-between">
+        <span className="font-semibold">Delivery Management â€” Agent</span>
+        <span className="text-sm text-slate-500">{user.name}</span>
+      </header>
+      <main className="p-6">{children}</main>
+    </div>
+  );
+}
+
+
+
+========== C:\Users\lenovo\Desktop\AI-Powered-Delivery-Management-System\frontend\src\app\agent\page.tsx ==========
+
+
+// Agent dashboard (Â§11): availability toggle + own order cards. Each card
+// shows ONLY the buttons that are valid next steps for its status:
+//   ASSIGNED  â†’ Accept / Reject
+//   ACCEPTED  â†’ Picked up
+//   PICKED_UP â†’ Delivered / Delivery failed
+// Going offline pushes ASSIGNED/ACCEPTED orders back to the pool (backend).
+"use client";
+
+// Never prerender: dashboards are cookie-authed and must hit middleware every request.
+export const dynamic = "force-dynamic";
+
+import { useCallback, useEffect, useState } from "react";
+import { Order } from "@/lib/types";
+import { apiGet, apiPost, ApiError } from "@/lib/api";
+import { PriorityBadge } from "@/components/PriorityBadge";
+import { StatusBadge } from "@/components/StatusBadge";
+import { Toasts, useToasts } from "@/components/toast";
+
+interface Profile {
+  user_id: number;
+  name: string;
+  is_available: boolean;
+  max_active: number;
+}
+
+export default function AgentDashboardPage() {
+  const [profile, setProfile] = useState<Profile | null>(null);
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busyOrder, setBusyOrder] = useState<number | null>(null);
+  const { toasts, push, remove } = useToasts();
+
+  const load = useCallback(async () => {
+    try {
+      const [p, o] = await Promise.all([
+        apiGet<Profile>("/agent/me"),
+        apiGet<Order[]>("/agent/orders"),
+      ]);
+      setProfile(p);
+      setOrders(o);
+    } catch (e) {
+      push("error", e instanceof Error ? e.message : "Failed to load");
+    } finally {
+      setLoading(false);
+    }
+  }, [push]);
+
+  useEffect(() => { load(); }, [load]);
+
+  async function toggleAvailability() {
+    if (!profile) return;
+    const next = !profile.is_available;
+    try {
+      const res = await apiPost<{ is_available: boolean; message: string }>(
+        "/agent/availability", { is_available: next }
+      );
+      setProfile({ ...profile, is_available: res.is_available });
+      push("success", res.message);
+      load(); // offline push may have changed the queue
+    } catch (e) {
+      push("error", e instanceof ApiError ? e.message : "Toggle failed");
+    }
+  }
+
+  async function act(orderId: number, path: string, okMessage: string, body?: unknown) {
+    setBusyOrder(orderId);
+    try {
+      await apiPost(`/agent/orders/${orderId}/${path}`, body);
+      push("success", okMessage);
+      await load();
+    } catch (e) {
+      push("error", e instanceof ApiError ? e.message : "Action failed");
+    } finally {
+      setBusyOrder(null);
+    }
+  }
+
+  if (loading) return <p className="text-sm text-gray-500">Loadingâ€¦</p>;
+
+  const active = orders.filter((o) => ["ASSIGNED", "ACCEPTED", "PICKED_UP"].includes(o.status));
+  const done = orders.filter((o) => !["ASSIGNED", "ACCEPTED", "PICKED_UP"].includes(o.status));
+
+  return (
+    <div className="space-y-6">
+      {/* Header: availability toggle */}
+      <div className="flex items-center justify-between rounded-lg border border-gray-200 bg-white p-4 shadow-sm">
+        <div>
+          <h1 className="text-lg font-semibold">My deliveries</h1>
+          <p className="text-sm text-gray-500">
+            {active.length} active Â· capacity {profile?.max_active}
+          </p>
+        </div>
+        <button
+          onClick={toggleAvailability}
+          className={`relative inline-flex h-8 w-16 items-center rounded-full transition-colors ${
+            profile?.is_available ? "bg-green-500" : "bg-gray-300"
+          }`}
+          aria-label="Toggle availability"
+        >
+          <span
+            className={`inline-block h-6 w-6 transform rounded-full bg-white shadow transition-transform ${
+              profile?.is_available ? "translate-x-9" : "translate-x-1"
+            }`}
+          />
+          <span className="absolute left-20 whitespace-nowrap text-sm text-gray-600">
+            {profile?.is_available ? "Online" : "Offline"}
+          </span>
+        </button>
+      </div>
+
+      <section className="space-y-3">
+        <h2 className="text-sm font-semibold uppercase tracking-wide text-gray-500">Active</h2>
+        {active.length === 0 && (
+          <p className="rounded-lg border border-dashed border-gray-300 p-6 text-center text-sm text-gray-500">
+            No active orders. New assignments appear here automatically.
+          </p>
+        )}
+        {active.map((o) => (
+          <OrderCard key={o.id} order={o} busy={busyOrder === o.id} act={act} />
+        ))}
+      </section>
+
+      <section className="space-y-3">
+        <h2 className="text-sm font-semibold uppercase tracking-wide text-gray-500">Completed</h2>
+        {done.map((o) => (
+          <OrderCard key={o.id} order={o} busy={busyOrder === o.id} act={act} />
+        ))}
+      </section>
+
+      <Toasts toasts={toasts} onDismiss={remove} />
+    </div>
+  );
+}
+
+function OrderCard({
+  order,
+  busy,
+  act,
+}: {
+  order: Order;
+  busy: boolean;
+  act: (id: number, path: string, msg: string, body?: unknown) => void;
+}) {
+  const btn =
+    "rounded-lg px-3 py-1.5 text-sm font-medium disabled:opacity-50";
+  return (
+    <div className="rounded-lg border border-gray-200 bg-white p-4 shadow-sm">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <p className="font-medium">
+            #{order.id} Â· {order.customer_name}
+          </p>
+          <p className="text-xs text-gray-500">{order.customer_phone}</p>
+        </div>
+        <div className="flex gap-2">
+          <PriorityBadge priority={order.priority} />
+          <StatusBadge status={order.status} />
+        </div>
+      </div>
+      <p className="mt-2 text-sm text-gray-600">
+        {order.pickup_address} â†’ {order.delivery_address}
+      </p>
+      <p className="text-xs text-gray-500">
+        Expected: {new Date(order.expected_at + "Z").toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}
+      </p>
+
+      {/* Only valid next steps per status (Â§6 transitions) */}
+      <div className="mt-3 flex flex-wrap gap-2">
+        {order.status === "ASSIGNED" && (
+          <>
+            <button
+              onClick={() => act(order.id, "accept", `Order #${order.id} accepted`)}
+              disabled={busy}
+              className={`${btn} bg-green-600 text-white hover:bg-green-700`}
+            >
+              Accept
+            </button>
+            <button
+              onClick={() => act(order.id, "reject", `Order #${order.id} rejected â€” returned to pool`)}
+              disabled={busy}
+              className={`${btn} border border-gray-300 bg-white text-gray-700 hover:bg-gray-50`}
+            >
+              Reject
+            </button>
+          </>
+        )}
+        {order.status === "ACCEPTED" && (
+          <button
+            onClick={() => act(order.id, "status", `Order #${order.id} picked up`, { status: "PICKED_UP" })}
+            disabled={busy}
+            className={`${btn} bg-purple-600 text-white hover:bg-purple-700`}
+          >
+            Picked up
+          </button>
+        )}
+        {order.status === "PICKED_UP" && (
+          <>
+            <button
+              onClick={() => act(order.id, "status", `Order #${order.id} delivered ðŸŽ‰`, { status: "DELIVERED" })}
+              disabled={busy}
+              className={`${btn} bg-green-600 text-white hover:bg-green-700`}
+            >
+              Delivered
+            </button>
+            <button
+              onClick={() => act(order.id, "status", `Order #${order.id} marked failed`, { status: "DELIVERY_FAILED" })}
+              disabled={busy}
+              className={`${btn} bg-red-600 text-white hover:bg-red-700`}
+            >
+              Delivery failed
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+
+
+========== C:\Users\lenovo\Desktop\AI-Powered-Delivery-Management-System\frontend\src\app\business\layout.tsx ==========
+
+// Auth is cookie-based: this segment must never be statically prerendered
+// (a prerendered 307 from a no-cookie request would be served to logged-in users).
+export const dynamic = "force-dynamic";
+
+// Business dashboard shell (Phase 9 fills in nav + order table content).
+import { redirect } from "next/navigation";
+
+import { getSessionUser } from "@/lib/auth";
+
+export default async function BusinessLayout({ children }: { children: React.ReactNode }) {
+  const user = await getSessionUser();
+  if (!user || user.role !== "business") redirect("/login");
+
+  return (
+    <div className="min-h-screen bg-slate-50">
+      <header className="bg-white border-b px-6 py-3 flex items-center justify-between">
+        <span className="font-semibold">Delivery Management â€” Business</span>
+        <span className="text-sm text-slate-500">{user.name}</span>
+      </header>
+      <main className="p-6">{children}</main>
+    </div>
+  );
+}
+
+
+
+========== C:\Users\lenovo\Desktop\AI-Powered-Delivery-Management-System\frontend\src\app\business\page.tsx ==========
+
+
+// Business dashboard: orders table with search/filters/pagination + the
+// detail drawer (timeline + cancel). All data via the backend API.
+"use client";
+
+// Never prerender: dashboards are cookie-authed and must hit middleware every request.
+export const dynamic = "force-dynamic";
+
+import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { Order, OrderDetail, Paginated } from "@/lib/types";
+import { apiGet, apiPost, ApiError } from "@/lib/api";
+import { OrderTable } from "@/components/OrderTable";
+import { OrderDetailDrawer } from "@/components/OrderDetailDrawer";
+import { PriorityBadge } from "@/components/PriorityBadge";
+import { StatusBadge } from "@/components/StatusBadge";
+import { Toasts, useToasts } from "@/components/toast";
+
+const STATUSES = ["PENDING", "ASSIGNED", "ACCEPTED", "PICKED_UP", "DELIVERED", "CANCELLED", "DELIVERY_FAILED"];
+const PRIORITIES = ["NORMAL", "HIGH", "URGENT"];
+
+export default function BusinessOrdersPage() {
+  const [data, setData] = useState<Paginated<Order> | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(1);
+  const [q, setQ] = useState("");
+  const [status, setStatus] = useState("");
+  const [priority, setPriority] = useState("");
+  // Debounced q actually sent to the API (search fires as you type).
+  const [debouncedQ, setDebouncedQ] = useState("");
+
+  const [detail, setDetail] = useState<OrderDetail | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+  const { toasts, push, remove } = useToasts();
+
+  useEffect(() => {
+    const t = setTimeout(() => { setDebouncedQ(q); setPage(1); }, 350);
+    return () => clearTimeout(t);
+  }, [q]);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const params = new URLSearchParams({ page: String(page), page_size: "10" });
+      if (debouncedQ) params.set("q", debouncedQ);
+      if (status) params.set("status", status);
+      if (priority) params.set("priority", priority);
+      setData(await apiGet<Paginated<Order>>(`/orders?${params}`));
+    } catch (e) {
+      push("error", e instanceof Error ? e.message : "Failed to load orders");
+    } finally {
+      setLoading(false);
+    }
+  }, [page, debouncedQ, status, priority, push]);
+
+  useEffect(() => { load(); }, [load]);
+
+  async function openDetail(order: Order) {
+    try {
+      setDetail(await apiGet<OrderDetail>(`/orders/${order.id}`));
+    } catch (e) {
+      push("error", e instanceof Error ? e.message : "Failed to load detail");
+    }
+  }
+
+  async function cancel(orderId: number) {
+    setCancelling(true);
+    try {
+      await apiPost(`/orders/${orderId}/cancel`);
+      push("success", `Order #${orderId} cancelled`);
+      setDetail(null);
+      load();
+    } catch (e) {
+      push("error", e instanceof ApiError ? e.message : "Cancel failed");
+    } finally {
+      setCancelling(false);
+    }
+  }
+
+  const selectCls =
+    "rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:outline-none";
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-xl font-semibold">My orders</h1>
+        <Link
+          href="/business/new"
+          className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
+        >
+          + New order
+        </Link>
+      </div>
+
+      {/* Search + filters */}
+      <div className="flex flex-wrap gap-2">
+        <input
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          placeholder="Search customer, phone, address or #idâ€¦"
+          className="w-72 rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none"
+        />
+        <select className={selectCls} value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }}>
+          <option value="">All statuses</option>
+          {STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
+        </select>
+        <select className={selectCls} value={priority} onChange={(e) => { setPriority(e.target.value); setPage(1); }}>
+          <option value="">All priorities</option>
+          {PRIORITIES.map((p) => <option key={p} value={p}>{p}</option>)}
+        </select>
+        {(q || status || priority) && (
+          <button
+            onClick={() => { setQ(""); setStatus(""); setPriority(""); setPage(1); }}
+            className="rounded-lg px-3 py-2 text-sm text-gray-500 hover:bg-gray-100"
+          >
+            Clear
+          </button>
+        )}
+      </div>
+
+      <OrderTable data={data} page={page} onPage={setPage} onOpen={openDetail} loading={loading} />
+
+      <OrderDetailDrawer
+        detail={detail}
+        onClose={() => setDetail(null)}
+        onCancel={cancel}
+        cancelling={cancelling}
+      />
+      <Toasts toasts={toasts} onDismiss={remove} />
+    </div>
+  );
+}
+
+
+
+========== C:\Users\lenovo\Desktop\AI-Powered-Delivery-Management-System\frontend\src\app\business\new\page.tsx ==========
+
+
+// Business: create a new order (Â§11). The form generates a fresh UUID per
+// mount used as the Idempotency-Key; submit is disabled while in flight.
+"use client";
+
+// Never prerender: dashboards are cookie-authed and must hit middleware every request.
+export const dynamic = "force-dynamic";
+
+import { useState } from "react";
+import { OrderForm } from "@/components/OrderForm";
+import { Toasts, useToasts } from "@/components/toast";
+
+export default function NewOrderPage() {
+  const { toasts, push, remove } = useToasts();
+  return (
+    <div className="mx-auto max-w-2xl space-y-4">
+      <div>
+        <h1 className="text-xl font-semibold">New order</h1>
+        <p className="mt-1 text-sm text-gray-500">
+          The order is auto-assigned to the best available agent on creation.
+        </p>
+      </div>
+      <div className="rounded-lg border border-gray-200 bg-white p-6 shadow-sm">
+        <OrderForm onCreated={(o) => push("success", `Order #${o.id} created â€” status ${o.status}`)} />
+      </div>
+      <Toasts toasts={toasts} onDismiss={remove} />
+    </div>
+  );
+}
+
+
+
+========== C:\Users\lenovo\Desktop\AI-Powered-Delivery-Management-System\frontend\src\app\login\page.tsx ==========
+
+"use client";
+
+// Login page: email + password, redirect by role on success.
+// Error messages from the backend (e.g. "Invalid email or password") are
+// shown inline; submit button is disabled while the request is in flight.
+import { useRouter } from "next/navigation";
+import { useState } from "react";
+
+import { apiPost } from "@/lib/api";
+import { homeFor } from "@/lib/role-home";
+import type { User } from "@/lib/types";
+
+export default function LoginPage() {
+  const router = useRouter();
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setSubmitting(true);
+    try {
+      const user = await apiPost<User>("/auth/login", { email, password });
+      router.push(homeFor(user.role));
+      router.refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Login failed");
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-slate-100 p-4">
+      <div className="w-full max-w-sm bg-white rounded-lg shadow-md p-8">
+        <h1 className="text-xl font-semibold mb-1">Delivery Management</h1>
+        <p className="text-sm text-slate-500 mb-6">Sign in to your dashboard</p>
+
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div>
+            <label htmlFor="email" className="block text-sm font-medium mb-1">
+              Email
+            </label>
+            <input
+              id="email"
+              type="email"
+              required
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              className="w-full rounded border border-slate-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-slate-400"
+              placeholder="you@demo.com"
+              autoComplete="email"
+            />
+          </div>
+          <div>
+            <label htmlFor="password" className="block text-sm font-medium mb-1">
+              Password
+            </label>
+            <input
+              id="password"
+              type="password"
+              required
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className="w-full rounded border border-slate-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-slate-400"
+              placeholder="â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢"
+              autoComplete="current-password"
+            />
+          </div>
+
+          {error && (
+            <p className="text-sm text-red-600 bg-red-50 rounded px-3 py-2">{error}</p>
+          )}
+
+          <button
+            type="submit"
+            disabled={submitting}
+            className="w-full rounded bg-slate-900 text-white py-2 font-medium hover:bg-slate-800 disabled:opacity-50"
+          >
+            {submitting ? "Signing inâ€¦" : "Sign in"}
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+
+
+========== C:\Users\lenovo\Desktop\AI-Powered-Delivery-Management-System\frontend\src\components\ActionConfirmCard.tsx ==========
+
+// ActionConfirmCard â€” shows one proposed reassign / priority change with
+// Confirm and Cancel buttons (Phase 11). State machine:
+// PENDING -> CONFIRMED | CANCELLED | FAILED (card reflects the outcome and
+// buttons disappear once it is no longer PENDING â€” no re-confirm possible).
+"use client";
+
+import { PendingActionCard } from "@/lib/types";
+
+function humanParams(action: PendingActionCard): string {
+  const p = action.params ?? {};
+  if (action.type === "REASSIGN") {
+    return `Move order #${p.order_id} to agent #${p.agent_id}`;
+  }
+  return `Change order #${p.order_id} priority to ${p.priority}`;
+}
+
+const OUTCOME_STYLE: Record<string, string> = {
+  CONFIRMED: "bg-green-50 text-green-700 border-green-200",
+  CANCELLED: "bg-gray-50 text-gray-600 border-gray-200",
+  FAILED: "bg-red-50 text-red-700 border-red-200",
+  EXPIRED: "bg-amber-50 text-amber-700 border-amber-200",
+};
+
+export function ActionConfirmCard({
+  action,
+  onConfirm,
+  onCancel,
+}: {
+  action: PendingActionCard;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  const isPending = action.status === "PENDING";
+
+  return (
+    <div
+      className={`mt-2 rounded-lg border p-3 text-sm ${
+        isPending ? "border-blue-300 bg-blue-50" : OUTCOME_STYLE[action.status] ?? "border-gray-200 bg-gray-50"
+      }`}
+    >
+      <p className="font-medium">{humanParams(action)}</p>
+
+      {isPending ? (
+        <>
+          <p className="mt-1 text-xs text-gray-600">
+            Nothing happens until you confirm. Proposal expires{" "}
+            {new Date(action.expires_at + "Z").toLocaleTimeString()}.
+          </p>
+          <div className="mt-2 flex gap-2">
+            <button
+              onClick={onConfirm}
+              className="rounded-lg bg-green-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-green-700"
+            >
+              Confirm
+            </button>
+            <button
+              onClick={onCancel}
+              className="rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-100"
+            >
+              Cancel
+            </button>
+          </div>
+        </>
+      ) : (
+        <p className="mt-1 text-xs">
+          {action.status}
+          {action.result ? `: ${action.result}` : ""}
+        </p>
+      )}
+    </div>
+  );
+}
+
+
+
+========== C:\Users\lenovo\Desktop\AI-Powered-Delivery-Management-System\frontend\src\components\AgentWorkloadTable.tsx ==========
+
+// Admin workload table: every agent, active/max_active with a progress bar.
+"use client";
+
+import { AgentWorkload } from "@/lib/types";
+
+export function AgentWorkloadTable({ agents }: { agents: AgentWorkload[] }) {
+  if (agents.length === 0) {
+    return <p className="text-sm text-gray-500">No agents yet.</p>;
+  }
+  return (
+    <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white shadow-sm">
+      <table className="min-w-full text-sm">
+        <thead className="bg-gray-50 text-left text-gray-500">
+          <tr>
+            <th className="px-4 py-2 font-medium">Agent</th>
+            <th className="px-4 py-2 font-medium">Status</th>
+            <th className="px-4 py-2 font-medium">Active orders</th>
+            <th className="px-4 py-2 font-medium w-48">Load</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-gray-100">
+          {agents.map((a) => (
+            <tr key={a.agent_id}>
+              <td className="px-4 py-2">
+                <p className="font-medium">{a.name}</p>
+                <p className="text-xs text-gray-500">{a.email}</p>
+              </td>
+              <td className="px-4 py-2">
+                <span
+                  className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${
+                    a.is_available
+                      ? "bg-green-100 text-green-800"
+                      : "bg-gray-100 text-gray-600"
+                  }`}
+                >
+                  {a.is_available ? "Online" : "Offline"}
+                </span>
+              </td>
+              <td className="px-4 py-2">
+                {a.active_orders} / {a.max_active}
+              </td>
+              <td className="px-4 py-2">
+                <div className="h-2 w-full rounded-full bg-gray-100">
+                  <div
+                    className={`h-2 rounded-full ${
+                      a.active_orders >= a.max_active ? "bg-red-500" : "bg-blue-500"
+                    }`}
+                    style={{
+                      width: `${Math.min(100, (a.active_orders / a.max_active) * 100)}%`,
+                    }}
+                  />
+                </div>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+
+
+========== C:\Users\lenovo\Desktop\AI-Powered-Delivery-Management-System\frontend\src\components\ChatPanel.tsx ==========
+
+// ChatPanel â€” the assistant conversation UI (Phase 11): transcript with
+// proposal cards, a send box, and a loading indicator. Errors from useChat
+// render as a friendly line in the chat, never a crash.
+"use client";
+
+import { FormEvent, useEffect, useRef, useState } from "react";
+import { ActionConfirmCard } from "@/components/ActionConfirmCard";
+import { useChat } from "@/hooks/useChat";
+import { Toast } from "@/components/toast";
+
+const SUGGESTIONS = [
+  "How many orders are pending right now?",
+  "Which orders are at risk of missing their ETA?",
+  "Show me the agent workloads",
+];
+
+export function ChatPanel({
+  pushToast,
+}: {
+  pushToast: (kind: Toast["kind"], message: string) => void;
+}) {
+  const { messages, loading, error, send, confirmAction, cancelAction } = useChat();
+  const [draft, setDraft] = useState("");
+  const bottomRef = useRef<HTMLDivElement>(null);
+
+  // Keep the newest message in view.
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, loading]);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    const text = draft;
+    setDraft("");
+    await send(text);
+  }
+
+  async function handleConfirm(id: number) {
+    const res = await confirmAction(id);
+    if (res.ok) pushToast("success", res.result);
+    else pushToast("error", res.result);
+  }
+
+  async function handleCancel(id: number) {
+    const res = await cancelAction(id);
+    if (res.ok) pushToast("info", "Proposal cancelled â€” nothing was changed");
+    else pushToast("error", res.result);
+  }
+
+  return (
+    <div className="flex h-[calc(100vh-140px)] flex-col rounded-lg border bg-white">
+      {/* Transcript */}
+      <div className="flex-1 space-y-3 overflow-y-auto p-4">
+        {messages.length === 0 && !loading && (
+          <div className="mt-10 text-center text-sm text-gray-500">
+            <p className="font-medium text-gray-700">Operations assistant</p>
+            <p className="mt-1">
+              Ask about orders, delays or agent workloads. To move an order or change
+              a priority, the assistant proposes an action you confirm here.
+            </p>
+            <div className="mt-4 flex flex-wrap justify-center gap-2">
+              {SUGGESTIONS.map((s) => (
+                <button
+                  key={s}
+                  onClick={() => send(s)}
+                  className="rounded-full border border-gray-300 px-3 py-1 text-xs text-gray-600 hover:bg-gray-50"
+                >
+                  {s}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {messages.map((m, i) => (
+          <div
+            key={i}
+            className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}
+          >
+            <div
+              className={`max-w-[80%] whitespace-pre-wrap rounded-lg px-3 py-2 text-sm ${
+                m.role === "user"
+                  ? "bg-blue-600 text-white"
+                  : "bg-gray-100 text-gray-800"
+              }`}
+            >
+              {m.content}
+              {/* Proposal card rides along on the assistant turn that raised it */}
+              {m.action && (
+                <ActionConfirmCard
+                  action={m.action}
+                  onConfirm={() => handleConfirm(m.action!.id)}
+                  onCancel={() => handleCancel(m.action!.id)}
+                />
+              )}
+            </div>
+          </div>
+        ))}
+
+        {loading && (
+          <div className="flex justify-start">
+            <div className="rounded-lg bg-gray-100 px-3 py-2 text-sm text-gray-500">
+              Assistant is thinkingâ€¦
+            </div>
+          </div>
+        )}
+
+        {error && (
+          <div className="flex justify-start">
+            <div className="max-w-[80%] rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
+              {error}
+            </div>
+          </div>
+        )}
+        <div ref={bottomRef} />
+      </div>
+
+      {/* Send box */}
+      <form onSubmit={submit} className="flex gap-2 border-t p-3">
+        <input
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          placeholder={loading ? "Waiting for the assistantâ€¦" : "Ask about orders, delays, agentsâ€¦"}
+          disabled={loading}
+          className="flex-1 rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none disabled:bg-gray-50"
+        />
+        <button
+          type="submit"
+          disabled={loading || !draft.trim()}
+          className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+        >
+          Send
+        </button>
+      </form>
+    </div>
+  );
+}
+
+
+
+========== C:\Users\lenovo\Desktop\AI-Powered-Delivery-Management-System\frontend\src\components\MetricCard.tsx ==========
+
+// Metric card for the admin dashboard â€” one number + label.
+export function MetricCard({
+  label,
+  value,
+  tone = "default",
+}: {
+  label: string;
+  value: number | string;
+  tone?: "default" | "warning" | "danger" | "success";
+}) {
+  const tones = {
+    default: "border-gray-200",
+    warning: "border-amber-300 bg-amber-50",
+    danger: "border-red-300 bg-red-50",
+    success: "border-green-300 bg-green-50",
+  };
+  return (
+    <div className={`rounded-lg border bg-white p-4 shadow-sm ${tones[tone]}`}>
+      <p className="text-sm text-gray-500">{label}</p>
+      <p className="mt-1 text-2xl font-semibold">{value}</p>
+    </div>
+  );
+}
+
+
+
+========== C:\Users\lenovo\Desktop\AI-Powered-Delivery-Management-System\frontend\src\components\OrderDetailDrawer.tsx ==========
+
+// Order detail drawer (business): shows everything + StatusTimeline +
+// a cancel button ONLY when the order is cancellable (PENDING/ASSIGNED/
+// ACCEPTED â€” "before pickup"). The parent page owns refresh logic.
+"use client";
+
+import { Order, OrderDetail } from "@/lib/types";
+import { PriorityBadge } from "@/components/PriorityBadge";
+import { StatusBadge } from "@/components/StatusBadge";
+import { StatusTimeline } from "@/components/StatusTimeline";
+
+const CANCELLABLE = new Set(["PENDING", "ASSIGNED", "ACCEPTED"]);
+
+export function OrderDetailDrawer({
+  detail,
+  onClose,
+  onCancel,
+  cancelling,
+}: {
+  detail: OrderDetail | null;
+  onClose: () => void;
+  onCancel: (id: number) => void;
+  cancelling: boolean;
+}) {
+  if (!detail) return null;
+
+  return (
+    <div className="fixed inset-0 z-40 flex">
+      {/* Backdrop */}
+      <div className="flex-1 bg-black/30" onClick={onClose} />
+      {/* Panel */}
+      <aside className="w-full max-w-md bg-white shadow-xl overflow-y-auto p-6">
+        <div className="flex items-start justify-between">
+          <div>
+            <h2 className="text-lg font-semibold">Order #{detail.id}</h2>
+            <p className="text-sm text-gray-500">
+              Created {new Date(detail.created_at + "Z").toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}
+            </p>
+          </div>
+          <button onClick={onClose} className="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-600" aria-label="Close">
+            âœ•
+          </button>
+        </div>
+
+        <div className="mt-3 flex gap-2">
+          <StatusBadge status={detail.status} />
+          <PriorityBadge priority={detail.priority} />
+        </div>
+
+        <dl className="mt-4 space-y-2 text-sm">
+          <Row label="Customer" value={`${detail.customer_name} Â· ${detail.customer_phone}`} />
+          <Row label="Pickup" value={detail.pickup_address} />
+          <Row label="Delivery" value={detail.delivery_address} />
+          <Row
+            label="Expected"
+            value={new Date(detail.expected_at + "Z").toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}
+          />
+          <Row label="Agent" value={detail.agent_id ? `#${detail.agent_id}` : "Not assigned"} />
+          {detail.rejected_agent_ids.length > 0 && (
+            <Row label="Rejected by" value={detail.rejected_agent_ids.map((id) => `#${id}`).join(", ")} />
+          )}
+        </dl>
+
+        {CANCELLABLE.has(detail.status) && (
+          <button
+            onClick={() => onCancel(detail.id)}
+            disabled={cancelling}
+            className="mt-5 w-full rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-50"
+          >
+            {cancelling ? "Cancellingâ€¦" : "Cancel order"}
+          </button>
+        )}
+
+        <h3 className="mt-6 text-sm font-semibold text-gray-700">Status timeline</h3>
+        <div className="mt-3">
+          <StatusTimeline history={detail.history} />
+        </div>
+      </aside>
+    </div>
+  );
+}
+
+function Row({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex gap-2">
+      <dt className="w-24 shrink-0 text-gray-500">{label}</dt>
+      <dd className="flex-1">{value}</dd>
+    </div>
+  );
+}
+
+
+
+========== C:\Users\lenovo\Desktop\AI-Powered-Delivery-Management-System\frontend\src\components\OrderForm.tsx ==========
+
+// OrderForm (business /new): full validation, a fresh UUID per mount as the
+// Idempotency-Key (retry-safe duplicate prevention, Â§8), submit disabled
+// while sending. Inline validation errors + API errors via toast in parent.
+"use client";
+
+import { useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
+import { Order } from "@/lib/types";
+
+interface FormState {
+  customer_name: string;
+  customer_phone: string;
+  pickup_address: string;
+  pickup_lat: string;
+  pickup_lng: string;
+  delivery_address: string;
+  delivery_lat: string;
+  delivery_lng: string;
+  expected_at: string;
+  priority: "NORMAL" | "HIGH" | "URGENT";
+}
+
+const EMPTY: FormState = {
+  customer_name: "",
+  customer_phone: "",
+  pickup_address: "",
+  pickup_lat: "28.6315",
+  pickup_lng: "77.2167",
+  delivery_address: "",
+  delivery_lat: "28.6519",
+  delivery_lng: "77.1900",
+  expected_at: "",
+  priority: "NORMAL",
+};
+
+export function OrderForm({ onCreated }: { onCreated?: (order: Order) => void }) {
+  const router = useRouter();
+  // Fresh key per form mount: the SAME key is reused for automatic retries
+  // of this exact submit, while a page reload starts a new order.
+  const [idempotencyKey] = useState(() =>
+    typeof crypto !== "undefined" ? crypto.randomUUID() : `${Date.now()}-fallback`
+  );
+  const [form, setForm] = useState<FormState>(EMPTY);
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [submitting, setSubmitting] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
+
+  const set = (k: keyof FormState) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
+    setForm((f) => ({ ...f, [k]: e.target.value }));
+
+  // Client-side validation mirroring the backend Pydantic rules.
+  const validate = (): boolean => {
+    const errs: Record<string, string> = {};
+    if (!form.customer_name.trim()) errs.customer_name = "Customer name is required";
+    if (!/^\d{10,15}$/.test(form.customer_phone.trim()))
+      errs.customer_phone = "Phone must be 10â€“15 digits";
+    if (!form.pickup_address.trim()) errs.pickup_address = "Pickup address is required";
+    if (!form.delivery_address.trim()) errs.delivery_address = "Delivery address is required";
+    for (const [k, label] of [
+      ["pickup_lat", "Pickup latitude"], ["pickup_lng", "Pickup longitude"],
+      ["delivery_lat", "Delivery latitude"], ["delivery_lng", "Delivery longitude"],
+    ] as const) {
+      const v = Number(form[k]);
+      if (Number.isNaN(v)) errs[k] = `${label} must be a number`;
+    }
+    if (Number(form.pickup_lat) < -90 || Number(form.pickup_lat) > 90)
+      errs.pickup_lat = "Latitude must be between -90 and 90";
+    if (Number(form.delivery_lat) < -90 || Number(form.delivery_lat) > 90)
+      errs.delivery_lat = "Latitude must be between -90 and 90";
+    if (!form.expected_at) errs.expected_at = "Expected delivery time is required";
+    setErrors(errs);
+    return Object.keys(errs).length === 0;
+  };
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setApiError(null);
+    if (!validate()) return;
+    setSubmitting(true);
+    try {
+      const { apiPost } = await import("@/lib/api");
+      const order = await apiPost<Order>("/orders", {
+        customer_name: form.customer_name.trim(),
+        customer_phone: form.customer_phone.trim(),
+        pickup_address: form.pickup_address.trim(),
+        pickup_lat: Number(form.pickup_lat),
+        pickup_lng: Number(form.pickup_lng),
+        delivery_address: form.delivery_address.trim(),
+        delivery_lat: Number(form.delivery_lat),
+        delivery_lng: Number(form.delivery_lng),
+        expected_at: new Date(form.expected_at).toISOString(),
+        priority: form.priority,
+      }, { "Idempotency-Key": idempotencyKey });
+      onCreated?.(order);
+      router.push("/business"); // the new order is visible in the table
+    } catch (err) {
+      setApiError(err instanceof Error ? err.message : "Create failed");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  const inputCls =
+    "mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500";
+
+  return (
+    <form onSubmit={submit} className="max-w-lg space-y-4">
+      {apiError && (
+        <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{apiError}</p>
+      )}
+
+      <Field label="Customer name" error={errors.customer_name}>
+        <input className={inputCls} value={form.customer_name} onChange={set("customer_name")} placeholder="Asha Sharma" />
+      </Field>
+
+      <Field label="Customer phone" error={errors.customer_phone}>
+        <input className={inputCls} value={form.customer_phone} onChange={set("customer_phone")} placeholder="9876543210" />
+      </Field>
+
+      <Field label="Pickup address" error={errors.pickup_address}>
+        <input className={inputCls} value={form.pickup_address} onChange={set("pickup_address")} placeholder="Connaught Place, Delhi" />
+      </Field>
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="Pickup lat" error={errors.pickup_lat}>
+          <input className={inputCls} value={form.pickup_lat} onChange={set("pickup_lat")} />
+        </Field>
+        <Field label="Pickup lng" error={errors.pickup_lng}>
+          <input className={inputCls} value={form.pickup_lng} onChange={set("pickup_lng")} />
+        </Field>
+      </div>
+
+      <Field label="Delivery address" error={errors.delivery_address}>
+        <input className={inputCls} value={form.delivery_address} onChange={set("delivery_address")} placeholder="Karol Bagh, Delhi" />
+      </Field>
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="Delivery lat" error={errors.delivery_lat}>
+          <input className={inputCls} value={form.delivery_lat} onChange={set("delivery_lat")} />
+        </Field>
+        <Field label="Delivery lng" error={errors.delivery_lng}>
+          <input className={inputCls} value={form.delivery_lng} onChange={set("delivery_lng")} />
+        </Field>
+      </div>
+
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="Expected at" error={errors.expected_at}>
+          <input type="datetime-local" className={inputCls} value={form.expected_at} onChange={set("expected_at")} />
+        </Field>
+        <Field label="Priority">
+          <select className={inputCls} value={form.priority} onChange={set("priority")}>
+            <option value="NORMAL">NORMAL</option>
+            <option value="HIGH">HIGH</option>
+            <option value="URGENT">URGENT</option>
+          </select>
+        </Field>
+      </div>
+
+      <button
+        type="submit"
+        disabled={submitting}
+        className="w-full rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+      >
+        {submitting ? "Creatingâ€¦" : "Create order"}
+      </button>
+    </form>
+  );
+}
+
+function Field({
+  label,
+  error,
+  children,
+}: {
+  label: string;
+  error?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div>
+      <label className="text-sm font-medium text-gray-700">{label}</label>
+      {children}
+      {error && <p className="mt-1 text-xs text-red-600">{error}</p>}
+    </div>
+  );
+}
+
+
+
+========== C:\Users\lenovo\Desktop\AI-Powered-Delivery-Management-System\frontend\src\components\OrderTable.tsx ==========
+
+// OrderTable â€” shared table for business/admin: search/filter/pagination
+// live in the parent page (they differ per role); this renders rows and
+// fires onOpen(order) for the detail drawer.
+"use client";
+
+import { Order, Paginated } from "@/lib/types";
+import { PriorityBadge } from "@/components/PriorityBadge";
+import { StatusBadge } from "@/components/StatusBadge";
+
+export function OrderTable({
+  data,
+  page,
+  onPage,
+  onOpen,
+  loading,
+}: {
+  data: Paginated<Order> | null;
+  page: number;
+  onPage: (p: number) => void;
+  onOpen: (order: Order) => void;
+  loading: boolean;
+}) {
+  const totalPages = data ? Math.max(1, Math.ceil(data.total / data.page_size)) : 1;
+
+  if (loading) {
+    return <p className="p-4 text-sm text-gray-500">Loading ordersâ€¦</p>;
+  }
+  if (!data || data.items.length === 0) {
+    return (
+      <div className="rounded-lg border border-gray-200 bg-white p-8 text-center text-sm text-gray-500 shadow-sm">
+        No orders match. Try clearing filters or create a new order.
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-3">
+      <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white shadow-sm">
+        <table className="min-w-full text-sm">
+          <thead className="bg-gray-50 text-left text-gray-500">
+            <tr>
+              <th className="px-4 py-2 font-medium">#</th>
+              <th className="px-4 py-2 font-medium">Customer</th>
+              <th className="px-4 py-2 font-medium">Pickup â†’ Delivery</th>
+              <th className="px-4 py-2 font-medium">Priority</th>
+              <th className="px-4 py-2 font-medium">Status</th>
+              <th className="px-4 py-2 font-medium">Expected</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-gray-100">
+            {data.items.map((o) => (
+              <tr
+                key={o.id}
+                onClick={() => onOpen(o)}
+                className="cursor-pointer hover:bg-gray-50"
+              >
+                <td className="px-4 py-2 font-mono text-xs">{o.id}</td>
+                <td className="px-4 py-2">
+                  <p className="font-medium">{o.customer_name}</p>
+                  <p className="text-xs text-gray-500">{o.customer_phone}</p>
+                </td>
+                <td className="px-4 py-2 max-w-xs">
+                  <p className="truncate text-xs">{o.pickup_address}</p>
+                  <p className="truncate text-xs text-gray-500">â†’ {o.delivery_address}</p>
+                </td>
+                <td className="px-4 py-2"><PriorityBadge priority={o.priority} /></td>
+                <td className="px-4 py-2"><StatusBadge status={o.status} /></td>
+                <td className="px-4 py-2 text-xs">
+                  {new Date(o.expected_at + "Z").toLocaleString("en-IN", {
+                    dateStyle: "short",
+                    timeStyle: "short",
+                  })}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Pagination */}
+      <div className="flex items-center justify-between text-sm">
+        <p className="text-gray-500">
+          {data.total} order{data.total === 1 ? "" : "s"} Â· page {data.page} of {totalPages}
+        </p>
+        <div className="flex gap-2">
+          <button
+            disabled={page <= 1}
+            onClick={() => onPage(page - 1)}
+            className="rounded border border-gray-300 bg-white px-3 py-1 disabled:opacity-40 hover:bg-gray-50"
+          >
+            Previous
+          </button>
+          <button
+            disabled={page >= totalPages}
+            onClick={() => onPage(page + 1)}
+            className="rounded border border-gray-300 bg-white px-3 py-1 disabled:opacity-40 hover:bg-gray-50"
+          >
+            Next
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+
+
+========== C:\Users\lenovo\Desktop\AI-Powered-Delivery-Management-System\frontend\src\components\PriorityBadge.tsx ==========
+
+// Priority pill â€” red/amber/gray for URGENT/HIGH/NORMAL.
+import { Priority } from "@/lib/types";
+
+const STYLES: Record<Priority, string> = {
+  URGENT: "bg-red-600 text-white border-red-600",
+  HIGH: "bg-orange-100 text-orange-800 border-orange-200",
+  NORMAL: "bg-gray-100 text-gray-600 border-gray-200",
+};
+
+export function PriorityBadge({ priority }: { priority: Priority }) {
+  return (
+    <span
+      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${STYLES[priority]}`}
+    >
+      {priority}
+    </span>
+  );
+}
+
+
+
+========== C:\Users\lenovo\Desktop\AI-Powered-Delivery-Management-System\frontend\src\components\ReassignDialog.tsx ==========
+
+// Admin ReassignDialog: pick an eligible agent (available + under capacity)
+// and confirm. Validation errors from the backend surface in the dialog.
+"use client";
+
+import { useEffect, useState } from "react";
+import { AgentWorkload, Order } from "@/lib/types";
+import { apiGet } from "@/lib/api";
+
+export function ReassignDialog({
+  order,
+  onClose,
+  onReassigned,
+}: {
+  order: Order | null;
+  onClose: () => void;
+  onReassigned: (message: string) => void;
+}) {
+  const [agents, setAgents] = useState<AgentWorkload[]>([]);
+  const [selected, setSelected] = useState<number | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // Load agents fresh each time the dialog opens.
+  useEffect(() => {
+    if (!order) return;
+    setSelected(null);
+    setError(null);
+    apiGet<AgentWorkload[]>("/admin/agents")
+      .then(setAgents)
+      .catch((e) => setError(e.message));
+  }, [order]);
+
+  if (!order) return null;
+
+  const eligible = agents.filter(
+    (a) => a.is_available && a.active_orders < a.max_active && a.agent_id !== order.agent_id
+  );
+
+  async function submit() {
+    if (!order || !selected) return;
+    setLoading(true);
+    setError(null);
+    const target = selected;
+    try {
+      const { apiPost } = await import("@/lib/api");
+      await apiPost(`/admin/orders/${order.id}/reassign`, { agent_id: target });
+      onReassigned(`Order #${order.id} reassigned to agent #${target}`);
+      onClose();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Reassign failed");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div className="absolute inset-0 bg-black/30" onClick={onClose} />
+      <div className="relative w-full max-w-sm rounded-lg bg-white p-6 shadow-xl">
+        <h2 className="text-lg font-semibold">Reassign order #{order.id}</h2>
+        <p className="mt-1 text-sm text-gray-500">
+          Currently {order.status}
+          {order.agent_id ? ` Â· agent #${order.agent_id}` : " Â· no agent"}
+        </p>
+
+        {error && (
+          <p className="mt-3 rounded bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>
+        )}
+
+        <div className="mt-4 max-h-56 space-y-1 overflow-y-auto">
+          {eligible.length === 0 && !error && (
+            <p className="text-sm text-gray-500">No eligible agent (available + under capacity).</p>
+          )}
+          {eligible.map((a) => (
+            <button
+              key={a.agent_id}
+              onClick={() => setSelected(a.agent_id)}
+              className={`w-full rounded-lg border px-3 py-2 text-left text-sm ${
+                selected === a.agent_id
+                  ? "border-blue-500 bg-blue-50"
+                  : "border-gray-200 hover:bg-gray-50"
+              }`}
+            >
+              <span className="font-medium">{a.name}</span>
+              <span className="float-right text-gray-500">
+                {a.active_orders}/{a.max_active}
+              </span>
+            </button>
+          ))}
+        </div>
+
+        <div className="mt-5 flex justify-end gap-2">
+          <button onClick={onClose} className="rounded-lg border border-gray-300 px-4 py-2 text-sm hover:bg-gray-50">
+            Cancel
+          </button>
+          <button
+            onClick={submit}
+            disabled={!selected || loading}
+            className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+          >
+            {loading ? "Reassigningâ€¦" : "Reassign"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+
+
+========== C:\Users\lenovo\Desktop\AI-Powered-Delivery-Management-System\frontend\src\components\StatusBadge.tsx ==========
+
+// Status pill with per-status colour. Pure presentational â€” no state.
+import { OrderStatus } from "@/lib/types";
+
+const STYLES: Record<OrderStatus, string> = {
+  PENDING: "bg-amber-100 text-amber-800 border-amber-200",
+  ASSIGNED: "bg-blue-100 text-blue-800 border-blue-200",
+  ACCEPTED: "bg-indigo-100 text-indigo-800 border-indigo-200",
+  PICKED_UP: "bg-purple-100 text-purple-800 border-purple-200",
+  DELIVERED: "bg-green-100 text-green-800 border-green-200",
+  CANCELLED: "bg-gray-100 text-gray-600 border-gray-200",
+  DELIVERY_FAILED: "bg-red-100 text-red-800 border-red-200",
+};
+
+export function StatusBadge({ status }: { status: OrderStatus }) {
+  return (
+    <span
+      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${STYLES[status]}`}
+    >
+      {status.replace("_", " ")}
+    </span>
+  );
+}
+
+
+
+========== C:\Users\lenovo\Desktop\AI-Powered-Delivery-Management-System\frontend\src\components\StatusTimeline.tsx ==========
+
+// Vertical status timeline for the order detail drawer. Renders the
+// backend's order_status_history rows oldest-first with notes.
+import { StatusHistoryEntry } from "@/lib/types";
+
+const COLOR: Record<string, string> = {
+  PENDING: "bg-amber-500",
+  ASSIGNED: "bg-blue-500",
+  ACCEPTED: "bg-indigo-500",
+  PICKED_UP: "bg-purple-500",
+  DELIVERED: "bg-green-500",
+  CANCELLED: "bg-gray-400",
+  DELIVERY_FAILED: "bg-red-500",
+};
+
+function fmt(iso: string) {
+  return new Date(iso + "Z").toLocaleString("en-IN", {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+}
+
+export function StatusTimeline({ history }: { history: StatusHistoryEntry[] }) {
+  // Backend returns newest-first; display oldest-first (a timeline reads down).
+  const rows = [...history].reverse();
+  if (rows.length === 0) {
+    return <p className="text-sm text-gray-500">No history yet.</p>;
+  }
+  return (
+    <ol className="relative border-l border-gray-200 space-y-4 ml-2">
+      {rows.map((h) => (
+        <li key={h.id} className="ml-4">
+          <span
+            className={`absolute -left-1.5 h-3 w-3 rounded-full ${COLOR[h.to_status] ?? "bg-gray-300"}`}
+          />
+          <p className="text-sm font-medium">
+            {h.from_status ? `${h.from_status} â†’ ` : ""}
+            {h.to_status}
+          </p>
+          <p className="text-xs text-gray-500">{fmt(h.changed_at)}</p>
+          {h.note && <p className="text-xs text-gray-600 mt-0.5">{h.note}</p>}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+
+
+========== C:\Users\lenovo\Desktop\AI-Powered-Delivery-Management-System\frontend\src\components\toast.tsx ==========
+
+// Toast helper â€” minimal, dependency-free (no external library per the
+// project's simplicity rule). Exposes useToasts() returning the toast list
+// plus push/remove, and a <Toasts/> renderer the layouts mount.
+"use client";
+
+import { useCallback, useState } from "react";
+
+export interface Toast {
+  id: number;
+  kind: "success" | "error" | "info";
+  message: string;
+}
+
+export function useToasts() {
+  const [toasts, setToasts] = useState<Toast[]>([]);
+
+  const push = useCallback((kind: Toast["kind"], message: string) => {
+    const id = Date.now() + Math.random();
+    setToasts((t) => [...t, { id, kind, message }]);
+    // Auto-dismiss after 4s.
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 4000);
+  }, []);
+
+  const remove = useCallback((id: number) => {
+    setToasts((t) => t.filter((x) => x.id !== id));
+  }, []);
+
+  return { toasts, push, remove };
+}
+
+const KIND_STYLE: Record<Toast["kind"], string> = {
+  success: "bg-green-600 text-white",
+  error: "bg-red-600 text-white",
+  info: "bg-gray-800 text-white",
+};
+
+export function Toasts({
+  toasts,
+  onDismiss,
+}: {
+  toasts: Toast[];
+  onDismiss: (id: number) => void;
+}) {
+  return (
+    <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2">
+      {toasts.map((t) => (
+        <button
+          key={t.id}
+          onClick={() => onDismiss(t.id)}
+          className={`rounded-lg px-4 py-2 text-sm shadow-lg ${KIND_STYLE[t.kind]}`}
+        >
+          {t.message}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+
+
+========== C:\Users\lenovo\Desktop\AI-Powered-Delivery-Management-System\frontend\src\hooks\useChat.ts ==========
+
+// useChat â€” assistant conversation state + POST /ai/chat calls (Phase 11).
+// Keeps the transcript in memory (multi-turn context sent as `history`),
+// exposes send(), a loading flag, and per-card confirm/cancel handlers.
+"use client";
+
+import { useCallback, useState } from "react";
+import { apiPost } from "@/lib/api";
+import { ChatMessage, ChatResponse } from "@/lib/types";
+
+export function useChat() {
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // Update one card's status/result (used after confirm/cancel resolves).
+  const updateCard = useCallback((id: number, patch: Partial<ChatMessage["action"]>) => {
+    setMessages((msgs) =>
+      msgs.map((m) =>
+        m.action && m.action.id === id ? { ...m, action: { ...m.action, ...patch } } : m
+      )
+    );
+  }, []);
+
+  const send = useCallback(
+    async (text: string) => {
+      const trimmed = text.trim();
+      if (!trimmed || loading) return;
+
+      setError(null);
+      setLoading(true);
+      // Optimistically append the user's turn.
+      const history = messages.map((m) => ({ role: m.role, content: m.content }));
+      setMessages((msgs) => [...msgs, { role: "user", content: trimmed }]);
+
+      try {
+        const resp = await apiPost<ChatResponse>("/ai/chat", {
+          message: trimmed,
+          history,
+        });
+        setMessages((msgs) => [
+          ...msgs,
+          {
+            role: "assistant",
+            content: resp.reply,
+            // One card per chat turn that carried a proposal.
+            action: resp.pending_action,
+          },
+        ]);
+      } catch (e) {
+        // Errors surface as a friendly line in the chat, not a crash.
+        const message =
+          e instanceof Error ? e.message : "The assistant is unavailable right now.";
+        setError(message);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [messages, loading]
+  );
+
+  const confirmAction = useCallback(
+    async (id: number) => {
+      try {
+        const resp = await apiPost<{ id: number; status: string; result: string }>(
+          `/ai/actions/${id}/confirm`
+        );
+        updateCard(id, { status: "CONFIRMED", result: resp.result });
+        return { ok: true, result: resp.result };
+      } catch (e) {
+        const message = e instanceof Error ? e.message : "Confirm failed";
+        // Backend marked FAILED (state changed since proposal) or refused â€”
+        // reflect that on the card and surface the reason.
+        updateCard(id, { status: "FAILED", result: message });
+        return { ok: false, result: message };
+      }
+    },
+    [updateCard]
+  );
+
+  const cancelAction = useCallback(
+    async (id: number) => {
+      try {
+        await apiPost<{ id: number; status: string }>(`/ai/actions/${id}/cancel`);
+        updateCard(id, { status: "CANCELLED", result: "Cancelled by you" });
+        return { ok: true, result: "Cancelled" };
+      } catch (e) {
+        const message = e instanceof Error ? e.message : "Cancel failed";
+        updateCard(id, { status: "FAILED", result: message });
+        return { ok: false, result: message };
+      }
+    },
+    [updateCard]
+  );
+
+  return { messages, loading, error, send, confirmAction, cancelAction };
+}
+
+
+
+========== C:\Users\lenovo\Desktop\AI-Powered-Delivery-Management-System\frontend\src\lib\api.ts ==========
+
+// Thin fetch wrapper: every call goes to /api/* (same origin) and includes
+// credentials so the httpOnly session cookie flows with each request.
+// Throws an Error with the backend's `detail` message on non-2xx responses.
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export async function api<T>(
+  path: string,
+  options: RequestInit = {},
+): Promise<T> {
+  const res = await fetch(`/api${path}`, {
+    ...options,
+    credentials: options.credentials ?? "include", // send the session cookie
+    headers: {
+      "Content-Type": "application/json",
+      ...(options.headers ?? {}),
+    },
+  });
+
+  if (!res.ok) {
+    // FastAPI error body: {"detail": "..."}
+    let message = `Request failed (${res.status})`;
+    try {
+      const body = await res.json();
+      if (typeof body.detail === "string") message = body.detail;
+      else if (Array.isArray(body.detail)) {
+        // Pydantic validation errors â€” show the first one readably
+        const first = body.detail[0];
+        message = `${(first.loc ?? []).join(".")}: ${first.msg}`;
+      }
+    } catch {
+      // not JSON â€” keep the generic message
+    }
+    throw new ApiError(res.status, message);
+  }
+
+  return res.json() as Promise<T>;
+}
+
+// Convenience helpers used across pages. apiPost accepts extra headers
+// (e.g. the Idempotency-Key on order creation).
+export const apiGet = <T>(path: string) => api<T>(path);
+export const apiPost = <T>(
+  path: string,
+  body?: unknown,
+  headers?: Record<string, string>,
+) =>
+  api<T>(path, {
+    method: "POST",
+    body: body === undefined ? undefined : JSON.stringify(body),
+    headers,
+  });
+
+
+
+========== C:\Users\lenovo\Desktop\AI-Powered-Delivery-Management-System\frontend\src\lib\auth.ts ==========
+
+import "server-only";
+
+import type { User } from "./types";
+
+/**
+ * Server-side session read: asks the backend who the cookie belongs to.
+ * This runs in server components, where fetch() needs an ABSOLUTE URL
+ * (relative /api only works in the browser). We call the backend directly
+ * with BACKEND_URL and forward the incoming request's session cookie.
+ * Returns null when not logged in or the session is invalid.
+ */
+export async function getSessionUser(): Promise<User | null> {
+  try {
+    // Pull the session cookie out of the CURRENT server-side request.
+    const { cookies } = await import("next/headers");
+    const cookieStore = await cookies();
+    const token = cookieStore.get("dms_session")?.value;
+
+    const backendUrl =
+      process.env.BACKEND_URL ?? "http://localhost:8000";
+    const res = await fetch(`${backendUrl}/auth/me`, {
+      headers: token ? { Cookie: `dms_session=${token}` } : {},
+      cache: "no-store", // session state must never be cached
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as User;
+  } catch {
+    return null;
+  }
+}
+
+/** Where each role lands after login. */
+export function homeFor(role: User["role"]): string {
+  switch (role) {
+    case "admin":
+      return "/admin";
+    case "business":
+      return "/business";
+    case "agent":
+      return "/agent";
+  }
+}
+
+
+
+========== C:\Users\lenovo\Desktop\AI-Powered-Delivery-Management-System\frontend\src\lib\role-home.ts ==========
+
+// Shared roleâ†’home mapping (used by login page and middleware keeps its own
+// edge-safe copy; this one is for client/server components).
+export function homeFor(role: string): string {
+  switch (role) {
+    case "admin":
+      return "/admin";
+    case "business":
+      return "/business";
+    case "agent":
+      return "/agent";
+    default:
+      return "/login";
+  }
+}
+
+
+
+========== C:\Users\lenovo\Desktop\AI-Powered-Delivery-Management-System\frontend\src\lib\types.ts ==========
+
+// Shared TypeScript types mirroring the backend Pydantic schemas.
+
+export type Role = "admin" | "business" | "agent";
+
+export type Priority = "NORMAL" | "HIGH" | "URGENT";
+
+export type OrderStatus =
+  | "PENDING"
+  | "ASSIGNED"
+  | "ACCEPTED"
+  | "PICKED_UP"
+  | "DELIVERED"
+  | "CANCELLED"
+  | "DELIVERY_FAILED";
+
+export interface User {
+  id: number;
+  email: string;
+  name: string;
+  role: Role;
+}
+
+export interface Order {
+  id: number;
+  business_id: number;
+  agent_id: number | null;
+  customer_name: string;
+  customer_phone: string;
+  pickup_address: string;
+  pickup_lat: number;
+  pickup_lng: number;
+  delivery_address: string;
+  delivery_lat: number;
+  delivery_lng: number;
+  expected_at: string; // ISO datetime string
+  priority: Priority;
+  status: OrderStatus;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StatusHistoryEntry {
+  id: number;
+  from_status: OrderStatus | null;
+  to_status: OrderStatus;
+  changed_by: number;
+  note: string | null;
+  changed_at: string;
+}
+
+export interface OrderDetail extends Order {
+  rejected_agent_ids: number[];
+  history: StatusHistoryEntry[];
+}
+
+export interface Paginated<T> {
+  items: T[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface AgentInfo {
+  user_id: number;
+  name: string;
+  email: string;
+  lat: number;
+  lng: number;
+  is_available: boolean;
+  max_active: number;
+  active_orders: number;
+}
+
+// What GET /admin/agents (workload_per_agent) actually returns â€” no coords.
+export interface AgentWorkload {
+  agent_id: number;
+  name: string;
+  email: string;
+  is_available: boolean;
+  active_orders: number;
+  max_active: number;
+}
+
+export interface PendingAction {
+  id: number;
+  type: "REASSIGN" | "CHANGE_PRIORITY";
+  params: Record<string, unknown>;
+  status: "PENDING" | "CONFIRMED" | "CANCELLED" | "FAILED" | "EXPIRED";
+  result: string | null;
+  created_at: string;
+  expires_at: string;
+}
+
+// ---- AI assistant (Phase 11) ----
+
+// One turn of the assistant conversation, as held by the client.
+export interface ChatMessage {
+  role: "user" | "assistant";
+  content: string;
+  // Set on assistant turns that carried a proposal card.
+  action?: PendingActionCard;
+}
+
+// Proposal summary returned by POST /ai/chat alongside the reply text.
+export interface PendingActionCard {
+  id: number;
+  type: "REASSIGN" | "CHANGE_PRIORITY";
+  params: Record<string, unknown>;
+  status: "PENDING" | "CONFIRMED" | "CANCELLED" | "FAILED" | "EXPIRED";
+  expires_at: string;
+  // Filled in locally after confirm/cancel with the outcome summary.
+  result?: string;
+}
+
+// POST /ai/chat response.
+export interface ChatResponse {
+  reply: string;
+  pending_action?: PendingActionCard;
+}
+
+
+
+========== package.json ==========
+
+{
+  "name": "frontend-placeholder",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint"
+  },
+  "dependencies": {
+    "next": "16.5.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/turbopack": "4.3.3",
+    "@types/node": "^20",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "eslint": "^10",
+    "eslint-config-next": "16.5.1",
+    "tailwindcss": "4.3.3",
+    "typescript": "^5"
+  }
+}
+
+
+
+========== next.config.ts ==========
+
+import type { NextConfig } from "next";
+
+// The browser only ever talks to this Next.js origin. /api/* is rewritten to
+// the FastAPI backend, so the auth cookie stays first-party (no cross-site
+// cookie problems). BACKEND_URL comes from the environment.
+const backendUrl = process.env.BACKEND_URL ?? "http://localhost:8000";
+
+const nextConfig: NextConfig = {
+  async rewrites() {
+    return [
+      {
+        source: "/api/:path*",
+        destination: `${backendUrl}/:path*`,
+      },
+    ];
+  },
+};
+
+export default nextConfig;
+
+
+
+========== tsconfig.json ==========
+
+{
+  "compilerOptions": {
+    "target": "ES2017",
+    "lib": ["dom", "dom.iterable", "esnext"],
+    "allowJs": true,
+    "skipLibCheck": true,
+    "strict": true,
+    "noEmit": true,
+    "esModuleInterop": true,
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "jsx": "react-jsx",
+    "incremental": true,
+    "plugins": [
+      {
+        "name": "next"
+      }
+    ],
+    "paths": {
+      "@/*": ["./src/*"]
+    }
+  },
+  "include": [
+    "next-env.d.ts",
+    "**/*.ts",
+    "**/*.tsx",
+    ".next/types/**/*.ts",
+    ".next/dev/types/**/*.ts",
+    "**/*.mts"
+  ],
+  "exclude": ["node_modules"]
+}
+

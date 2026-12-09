@@ -28,8 +28,15 @@ from .geo import haversine_km
 
 
 def now_utc() -> datetime:
-    """Naive-UTC now, matching the models' datetime convention."""
-    return datetime.now(timezone.utc).replace(tzinfo=None)
+    """Return an aware UTC datetime for comparisons with database values."""
+    return datetime.now(timezone.utc)
+
+
+def _as_utc_aware(value: datetime) -> datetime:
+    """Normalize naive-UTC and timezone-aware database datetimes for comparison."""
+    if value.tzinfo is None or value.utcoffset() is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
 
 
 def estimated_remaining_min(order: Order, agent: Agent | None) -> float:
@@ -59,9 +66,10 @@ def is_delayed(order: Order, agent: Agent | None, now: datetime | None = None) -
     """Section 8 delayed predicate. Terminal orders are never delayed."""
     if order.status in TERMINAL_STATUSES:
         return False
-    now = now or now_utc()
+    now = _as_utc_aware(now or now_utc())
+    expected_at = _as_utc_aware(order.expected_at)
     remaining = estimated_remaining_min(order, agent)
-    return order.expected_at < now or now + _minutes(remaining) > order.expected_at
+    return expected_at < now or now + _minutes(remaining) > expected_at
 
 
 def _minutes(m: float) -> "object":

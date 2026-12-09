@@ -1,11 +1,5 @@
-// Role-based route protection.
-//
-// Runs on the EDGE before every page render. We cannot call the backend's
-// /auth/me from here (the middleware runtime has no cookie-forwarding fetch
-// to the rewrite target we can trust for perf), so we decode the JWT payload
-// locally — reading is safe; verification happens server-side on every API
-// call anyway. An expired/tampered token simply fails this decode and the
-// user is redirected to /login.
+// Role-based route protection. Dashboard layouts also validate the signed
+// session with the backend before rendering protected content.
 import { NextRequest, NextResponse } from "next/server";
 
 const ROLE_HOME: Record<string, string> = {
@@ -21,11 +15,23 @@ function allowedFor(role: string, path: string): boolean {
   return home !== undefined && (path === home || path.startsWith(home + "/"));
 }
 
+function isProtectedPath(path: string): boolean {
+  return Object.values(ROLE_HOME).some(
+    (home) => path === home || path.startsWith(home + "/"),
+  );
+}
+
+function noStore(response: NextResponse): NextResponse {
+  response.headers.set("Cache-Control", "private, no-store, max-age=0, must-revalidate");
+  response.headers.set("Pragma", "no-cache");
+  return response;
+}
+
 export default function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
 
-  // Decode the session JWT payload (no signature check here — that happens
-  // server-side on every API call; this is UX-level routing only).
+  // Decode the JWT payload for routing only. The protected layouts verify it
+  // with the backend before rendering any dashboard content.
   const token = req.cookies.get("dms_session")?.value;
   let role: string | null = null;
   if (token) {
@@ -33,7 +39,10 @@ export default function middleware(req: NextRequest) {
       const payload = JSON.parse(atob(token.split(".")[1]));
       // exp is a UNIX timestamp in seconds
       if (typeof payload.exp === "number" && payload.exp * 1000 > Date.now()) {
-        role = payload.role ?? null;
+        role = typeof payload.role === "string" &&
+          Object.prototype.hasOwnProperty.call(ROLE_HOME, payload.role)
+          ? payload.role
+          : null;
       }
     } catch {
       role = null; // malformed token
@@ -48,17 +57,17 @@ export default function middleware(req: NextRequest) {
     return NextResponse.next();
   }
 
-  // Any protected page without a valid session → login.
-  if (!role) {
-    return NextResponse.redirect(new URL("/login", req.url));
-  }
+  if (!isProtectedPath(pathname)) return NextResponse.next();
 
-  // Valid session but wrong area (e.g. business visiting /admin) → own home.
+  // Any protected page without a valid session -> login.
+  if (!role) return noStore(NextResponse.redirect(new URL("/login", req.url)));
+
+  // A valid session in the wrong area (e.g. business visiting /admin) -> own home.
   if (!allowedFor(role, pathname)) {
-    return NextResponse.redirect(new URL(ROLE_HOME[role], req.url));
+    return noStore(NextResponse.redirect(new URL(ROLE_HOME[role], req.url)));
   }
 
-  return NextResponse.next();
+  return noStore(NextResponse.next());
 }
 
 export const config = {

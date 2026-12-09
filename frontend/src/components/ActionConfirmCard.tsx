@@ -4,7 +4,8 @@
 // buttons disappear once it is no longer PENDING — no re-confirm possible).
 "use client";
 
-import { PendingActionCard } from "@/lib/types";
+import type { PendingActionCard } from "@/lib/types";
+import { formatDateTime } from "@/lib/format";
 
 function humanParams(action: PendingActionCard): string {
   const p = action.params ?? {};
@@ -35,27 +36,27 @@ export function ActionConfirmCard({
   return (
     <div
       className={`mt-2 rounded-lg border p-3 text-sm ${
-        isPending ? "border-blue-300 bg-blue-50" : OUTCOME_STYLE[action.status] ?? "border-gray-200 bg-gray-50"
+        isPending ? "border-orange-200 bg-orange-50" : OUTCOME_STYLE[action.status] ?? "border-slate-200 bg-slate-50"
       }`}
     >
-      <p className="font-medium">{humanParams(action)}</p>
+      <p className="font-semibold text-slate-800">{humanParams(action)}</p>
 
       {isPending ? (
         <>
-          <p className="mt-1 text-xs text-gray-600">
+          <p className="mt-1.5 text-xs leading-5 text-slate-600">
             Nothing happens until you confirm. Proposal expires{" "}
-            {new Date(action.expires_at + "Z").toLocaleTimeString()}.
+            {formatDateTime(action.expires_at, { timeStyle: "short" })}.
           </p>
           <div className="mt-2 flex gap-2">
             <button
               onClick={onConfirm}
-              className="rounded-lg bg-green-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-green-700"
+              className="rounded-lg bg-orange-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-orange-600"
             >
               Confirm
             </button>
             <button
               onClick={onCancel}
-              className="rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-100"
+              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
             >
               Cancel
             </button>
