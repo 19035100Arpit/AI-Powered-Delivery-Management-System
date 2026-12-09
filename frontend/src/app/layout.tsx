@@ -13,8 +13,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Delivery Management System",
-  description: "Multi-user delivery management",
+  title: "DeliveryOS | Delivery Management",
+  description: "Delivery operations for administrators, businesses, and agents.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

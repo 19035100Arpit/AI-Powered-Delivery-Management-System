@@ -17,7 +17,11 @@ export type IconName =
   | "check"
   | "alert"
   | "truck"
-  | "log-out";
+  | "log-out"
+  | "shield"
+  | "store"
+  | "eye"
+  | "eye-off";
 
 const icons: Record<IconName, ReactNode> = {
   overview: (
@@ -100,6 +104,34 @@ const icons: Record<IconName, ReactNode> = {
       <path d="M10 17l5-5-5-5" />
       <path d="M15 12H3" />
       <path d="M12 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6" />
+    </>
+  ),
+  shield: (
+    <>
+      <path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11Z" />
+      <path d="m9 12 2 2 4-4" />
+    </>
+  ),
+  store: (
+    <>
+      <path d="M3 10v10h18V10" />
+      <path d="m3 10 2-6h14l2 6" />
+      <path d="M3 10a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0" />
+      <path d="M9 20v-6h6v6" />
+    </>
+  ),
+  eye: (
+    <>
+      <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" />
+      <circle cx="12" cy="12" r="3" />
+    </>
+  ),
+  "eye-off": (
+    <>
+      <path d="m3 3 18 18" />
+      <path d="M10.6 10.6a2 2 0 0 0 2.8 2.8" />
+      <path d="M9.9 5.2A10.7 10.7 0 0 1 12 5c6.5 0 10 7 10 7a14.8 14.8 0 0 1-3 3.9" />
+      <path d="M6.2 6.2C3.5 8 2 12 2 12s3.5 7 10 7a10.5 10.5 0 0 0 4-.8" />
     </>
   ),
 };
