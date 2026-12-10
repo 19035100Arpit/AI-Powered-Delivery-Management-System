@@ -11,17 +11,14 @@ not expired; state is RE-VALIDATED at confirm time (the agent may have gone
 offline / the order may be terminal since the proposal) — a failed
 re-validation marks the action FAILED and changes NOTHING.
 """
-import json
-from datetime import datetime, timezone
-
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..deps import require_role
 from ..llm.agent_loop import run_agent_loop
-from ..models import PendingAction, User
+from ..models import Agent, PendingAction, User
 from ..services import admin as admin_service
 from ..services.admin import AdminActionError
 from ..services.assignment import now_utc
@@ -46,6 +43,16 @@ def _action_or_404(db: Session, action_id: int, admin: User) -> PendingAction:
     return action
 
 
+def _assistant_actor_id(db: Session, user: User) -> int:
+    """Resolve an agent's order identity through its trusted profile row."""
+    if user.role != "agent":
+        return user.id
+    profile = db.get(Agent, user.id)
+    if profile is None:
+        raise HTTPException(status_code=403, detail="Delivery agent profile not found")
+    return profile.user_id
+
+
 @router.post("/chat")
 def chat(
     body: ChatRequest,
@@ -60,7 +67,8 @@ def chat(
         and item.get("role") in {"user", "assistant"}
         and isinstance(item.get("content"), str)
     ]
-    result = run_agent_loop(db, user.id, [
+    actor_id = _assistant_actor_id(db, user)
+    result = run_agent_loop(db, actor_id, [
         *history,
         {"role": "user", "content": body.message},
     ], role=user.role)

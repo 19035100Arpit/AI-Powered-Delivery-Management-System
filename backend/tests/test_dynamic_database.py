@@ -1,8 +1,11 @@
 import json
+from datetime import datetime
 
 import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session as OrmSession
 
-from app.models import User
+from app.models import Agent, Base, Order, User
 from app.services import dynamic_database
 from tests.conftest import mk_order
 
@@ -117,6 +120,34 @@ def test_schema_selector_sends_only_relevant_catalog_and_returns_safe_context(db
     assert "password_hash" not in json.dumps(schema)
 
 
+def test_schema_selector_skips_model_call_for_single_candidate(db, monkeypatch):
+    tables = {
+        "orders": {
+            "columns": [{
+                "name": "id",
+                "type": "INTEGER",
+                "nullable": False,
+                "default": None,
+                "enum_values": [],
+            }],
+            "primary_key": ["id"],
+            "foreign_keys": [],
+            "constraints": [],
+            "enum_values": {},
+        }
+    }
+
+    def unexpected_completion(*args, **kwargs):
+        raise AssertionError("single-candidate selection should not call the LLM")
+
+    monkeypatch.setattr(dynamic_database, "discover_schema", lambda _db: tables)
+    monkeypatch.setattr(dynamic_database, "chat_completion", unexpected_completion)
+
+    schema = json.loads(dynamic_database.get_relevant_schema(db, "Show me the orders"))
+
+    assert list(schema) == ["orders"]
+
+
 def test_query_timeout_is_set_and_restored_for_current_dialect(db):
     from sqlalchemy import text
 
@@ -168,6 +199,97 @@ def test_business_query_returns_only_authenticated_business_orders(db, business_
     assert theirs.id not in returned_ids
 
 
+def test_agent_queries_are_limited_to_the_authenticated_agents_orders():
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    dynamic_database.refresh_schema_cache(engine)
+
+    try:
+        with OrmSession(engine) as db:
+            business = User(
+                email="agent-scope-business@test.com",
+                password_hash="x",
+                name="Business",
+                role="business",
+            )
+            agent_a = User(
+                email="agent-scope-a@test.com",
+                password_hash="x",
+                name="Agent A",
+                role="agent",
+            )
+            agent_b = User(
+                email="agent-scope-b@test.com",
+                password_hash="x",
+                name="Agent B",
+                role="agent",
+            )
+            db.add_all([business, agent_a, agent_b])
+            db.flush()
+            db.add_all([
+                Agent(user_id=agent_a.id, lat=0, lng=0),
+                Agent(user_id=agent_b.id, lat=0, lng=0),
+            ])
+            db.flush()
+
+            def create_order(agent_id, name):
+                order = Order(
+                    business_id=business.id,
+                    agent_id=agent_id,
+                    customer_name=name,
+                    customer_phone="0000000000",
+                    pickup_address="Pickup",
+                    pickup_lat=0,
+                    pickup_lng=0,
+                    delivery_address=f"{name}'s delivery address",
+                    delivery_lat=0,
+                    delivery_lng=0,
+                    expected_at=datetime(2026, 1, 1),
+                    priority="NORMAL",
+                    status="ASSIGNED",
+                )
+                db.add(order)
+                db.flush()
+                return order
+
+            own_order = create_order(agent_a.id, "Customer A")
+            other_order = create_order(agent_b.id, "Customer B")
+            unassigned_order = create_order(None, "Unassigned Customer")
+            db.commit()
+
+            own_results = json.loads(dynamic_database.execute_readonly_sql(
+                db,
+                "SELECT id, customer_name, delivery_address FROM orders ORDER BY id",
+                {},
+                "agent",
+                agent_a.id,
+            ))
+            assert [row["id"] for row in own_results["rows"]] == [own_order.id]
+
+            for unauthorized_order in (other_order, unassigned_order):
+                result = json.loads(dynamic_database.execute_readonly_sql(
+                    db,
+                    "SELECT id, customer_name FROM orders WHERE id = :order_id",
+                    {"order_id": unauthorized_order.id, "actor_id": agent_b.id},
+                    "agent",
+                    agent_a.id,
+                ))
+                assert result["rows"] == []
+
+            agent_b_results = json.loads(dynamic_database.execute_readonly_sql(
+                db,
+                "SELECT id FROM orders",
+                {},
+                "agent",
+                agent_b.id,
+            ))
+            assert [row["id"] for row in agent_b_results["rows"]] == [other_order.id]
+    finally:
+        dynamic_database.refresh_schema_cache(engine)
+        Base.metadata.drop_all(engine)
+        engine.dispose()
+
+
 def test_admin_agent_loop_does_not_expose_action_tools_to_other_roles(db, monkeypatch):
     from app.llm import agent_loop
 
@@ -195,4 +317,40 @@ def test_admin_agent_loop_does_not_expose_action_tools_to_other_roles(db, monkey
 
     names = {tool["function"]["name"] for tool in captured["tools"]}
     assert names == {"get_relevant_schema", "execute_readonly_sql"}
+    assert result["reply"] == "Ready"
+
+
+@pytest.mark.parametrize("role", ["admin", "agent"])
+def test_agent_loop_uses_role_specific_prompt_and_tool_access(monkeypatch, role):
+    from app.llm import agent_loop
+
+    captured = {}
+    monkeypatch.setattr(agent_loop, "llm_configured", lambda: True)
+
+    def fake_completion(messages, tools=None):
+        captured["messages"] = messages
+        captured["tools"] = tools
+        return type("Response", (), {
+            "choices": [type("Choice", (), {
+                "message": type("Message", (), {
+                    "content": "Ready",
+                    "tool_calls": None,
+                })()
+            })()]
+        })()
+
+    monkeypatch.setattr(agent_loop, "chat_completion", fake_completion)
+    result = agent_loop.run_agent_loop(None, 42, [], role=role)
+
+    tool_names = {
+        tool["function"]["name"] for tool in captured["tools"]
+    }
+    if role == "agent":
+        assert captured["messages"][0]["content"] == agent_loop.AGENT_SYSTEM_PROMPT
+        assert tool_names == {"get_relevant_schema", "execute_readonly_sql"}
+        assert "backend applies a mandatory" in agent_loop.AGENT_SYSTEM_PROMPT
+        assert "Never provide system-wide order or agent analytics" in agent_loop.AGENT_SYSTEM_PROMPT
+    else:
+        assert captured["messages"][0]["content"] == agent_loop.SYSTEM_PROMPT
+        assert {"propose_reassign", "propose_priority_change"} <= tool_names
     assert result["reply"] == "Ready"

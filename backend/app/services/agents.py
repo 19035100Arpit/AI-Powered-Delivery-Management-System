@@ -5,13 +5,13 @@ Scoping: every lookup filters on the CALLING agent's user id from the JWT.
 An order assigned to someone else is invisible -> 404.
 """
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, noload
 
 from ..constants import (
     ACCEPTED, ACTIVE_STATUSES, ASSIGNED, DELIVERED, DELIVERY_FAILED,
     PENDING, PICKED_UP,
 )
-from ..models import Agent, Order, User
+from ..models import Agent, Order
 from .assignment import assign_order, reassign_pending
 from .status import change_status
 
@@ -35,7 +35,9 @@ def list_agent_orders(db: Session, agent_user_id: int) -> list[Order]:
     agent's work queue is on top, then history.
     """
     orders = db.execute(
-        select(Order).where(Order.agent_id == agent_user_id)
+        select(Order)
+        .options(noload(Order.history), noload(Order.assignment_logs))
+        .where(Order.agent_id == agent_user_id)
     ).scalars().all()
     active = [o for o in orders if o.status in ACTIVE_STATUSES]
     done = [o for o in orders if o.status not in ACTIVE_STATUSES]

@@ -6,6 +6,7 @@ no_seeded_agents fixture below.
 import pytest
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from sqlalchemy import event
 
 from app.constants import ASSIGNED, PENDING
 from app.services.admin import AdminActionError, change_priority, reassign_order
@@ -93,6 +94,37 @@ def test_metrics_counts_match_fixture(db):
     assert w1["active_orders"] == 3 and w1["max_active"] == 3
     w2 = next(w for w in m["workload"] if w["agent_id"] == a2.id)
     assert w2["active_orders"] == 0 and w2["is_available"] is False
+
+
+def test_workload_and_metrics_use_constant_database_round_trips(db):
+    biz = _biz(db)
+    agents = [_agent(db, i) for i in range(5)]
+    for i, agent in enumerate(agents):
+        for _ in range(i % 3):
+            _order(db, biz.id, status="ASSIGNED", agent_id=agent.id)
+
+    connection = db.connection()
+    statements = []
+
+    def record_statement(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith("SELECT"):
+            statements.append(statement)
+
+    event.listen(connection, "before_cursor_execute", record_statement)
+    try:
+        workloads = workload_per_agent(db)
+        workload_statement_count = len(statements)
+        statements.clear()
+        metrics = admin_metrics(db)
+        metrics_statement_count = len(statements)
+    finally:
+        event.remove(connection, "before_cursor_execute", record_statement)
+
+    assert workload_statement_count == 2
+    assert metrics_statement_count == 5
+    assert [agent["active_orders"] for agent in workloads] == [0, 1, 2, 0, 1]
+    assert metrics["total_orders"] == 4
+    assert metrics["active_orders"] == 4
 
 
 def test_delayed_past_expected_at_excludes_terminal(db):

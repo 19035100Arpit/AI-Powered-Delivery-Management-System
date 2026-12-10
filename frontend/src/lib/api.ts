@@ -14,22 +14,46 @@ export async function api<T>(
   path: string,
   options: RequestInit = {},
 ): Promise<T> {
-  const res = await fetch(`/api${path}`, {
-    ...options,
-    credentials: options.credentials ?? "include", // send the session cookie
-    headers: {
-      "Content-Type": "application/json",
-      ...(options.headers ?? {}),
-    },
-  });
+  let res: Response;
+  try {
+    res = await fetch(`/api${path}`, {
+      ...options,
+      credentials: options.credentials ?? "include", // send the session cookie
+      headers: {
+        "Content-Type": "application/json",
+        ...(options.headers ?? {}),
+      },
+    });
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") {
+      throw new ApiError(
+        0,
+        path === "/ai/chat"
+          ? "The assistant request timed out. Please try again."
+          : "The request timed out. Please try again.",
+      );
+    }
+    if (error instanceof TypeError) {
+      throw new ApiError(
+        0,
+        path === "/ai/chat"
+          ? "Couldn't reach the assistant service. Check your connection and try again."
+          : "Couldn't connect to DeliveryOS. Check your connection and try again.",
+      );
+    }
+    throw error;
+  }
 
   if (!res.ok) {
     // FastAPI error body: {"detail": "..."}
     let message = `Request failed (${res.status})`;
+    if (path === "/ai/chat" && res.status >= 500) {
+      message = "The assistant service is temporarily unavailable. Please try again shortly.";
+    }
     try {
       const body = await res.json();
-      if (typeof body.detail === "string") message = body.detail;
-      else if (Array.isArray(body.detail)) {
+      if (res.status < 500 && typeof body.detail === "string") message = body.detail;
+      else if (res.status < 500 && Array.isArray(body.detail)) {
         // Pydantic validation errors — show the first one readably
         const first = body.detail[0];
         message = `${(first.loc ?? []).join(".")}: ${first.msg}`;
@@ -50,9 +74,11 @@ export const apiPost = <T>(
   path: string,
   body?: unknown,
   headers?: Record<string, string>,
+  signal?: AbortSignal,
 ) =>
   api<T>(path, {
     method: "POST",
     body: body === undefined ? undefined : JSON.stringify(body),
     headers,
+    signal,
   });

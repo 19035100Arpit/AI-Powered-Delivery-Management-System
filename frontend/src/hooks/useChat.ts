@@ -3,14 +3,17 @@
 // exposes send(), a loading flag, and per-card confirm/cancel handlers.
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { apiPost } from "@/lib/api";
 import { ChatMessage, ChatResponse } from "@/lib/types";
+
+const CHAT_REQUEST_TIMEOUT_MS = 60_000;
 
 export function useChat() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const sendingRef = useRef(false);
 
   // Update one card's status/result (used after confirm/cancel resolves).
   const updateCard = useCallback((id: number, patch: Partial<ChatMessage["action"]>) => {
@@ -24,19 +27,27 @@ export function useChat() {
   const send = useCallback(
     async (text: string) => {
       const trimmed = text.trim();
-      if (!trimmed || loading) return;
+      if (!trimmed || sendingRef.current) return;
 
+      sendingRef.current = true;
       setError(null);
       setLoading(true);
+      const controller = new AbortController();
+      const timeoutId = setTimeout(
+        () => controller.abort(),
+        CHAT_REQUEST_TIMEOUT_MS,
+      );
       // Optimistically append the user's turn.
-      const history = messages.map((m) => ({ role: m.role, content: m.content }));
+      const history = messages
+        .slice(-20)
+        .map((m) => ({ role: m.role, content: m.content }));
       setMessages((msgs) => [...msgs, { role: "user", content: trimmed }]);
 
       try {
         const resp = await apiPost<ChatResponse>("/ai/chat", {
           message: trimmed,
           history,
-        });
+        }, undefined, controller.signal);
         setMessages((msgs) => [
           ...msgs,
           {
@@ -52,10 +63,12 @@ export function useChat() {
           e instanceof Error ? e.message : "The assistant is unavailable right now.";
         setError(message);
       } finally {
+        clearTimeout(timeoutId);
+        sendingRef.current = false;
         setLoading(false);
       }
     },
-    [messages, loading]
+    [messages]
   );
 
   const confirmAction = useCallback(

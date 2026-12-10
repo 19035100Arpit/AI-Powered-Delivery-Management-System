@@ -51,10 +51,11 @@ def validate_reassign(db: Session, order: Order, agent: Agent) -> None:
         raise AdminActionError(
             f"Agent #{agent.user_id} is not available (offline)"
         )
-    if active_order_count(db, agent.user_id) >= agent.max_active:
+    active = active_order_count(db, agent.user_id)
+    if active >= agent.max_active:
         raise AdminActionError(
             f"Agent #{agent.user_id} is at capacity "
-            f"({active_order_count(db, agent.user_id)}/{agent.max_active} active)"
+            f"({active}/{agent.max_active} active)"
         )
 
 

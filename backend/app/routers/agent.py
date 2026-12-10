@@ -3,7 +3,7 @@
 LookupError (foreign/unassigned order) -> 404; AgentActionError (invalid
 state move) -> 400; everything else delegated to the service layer.
 """
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from ..db import get_db

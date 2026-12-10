@@ -4,16 +4,16 @@ extra scoping filter — the role check IS the scope).
 """
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, noload
 
 from ..db import get_db
 from ..deps import require_role
-from ..models import Agent, Order, User
+from ..models import Order, User
 from ..constants import (
     ACTIVE_STATUSES, CANCELLED, DELIVERY_FAILED, ORDER_STATUSES,
 )
 from ..schemas import (
-    OrderDetailOut, OrderOut, PaginatedOrders, PriorityChangeRequest,
+    OrderDetailOut, PaginatedOrders, PriorityChangeRequest,
     ReassignRequest, UserOut,
 )
 from ..services import admin as admin_service
@@ -48,7 +48,9 @@ def list_orders(
     admin: User = Depends(require_role("admin")),
 ):
     """ALL orders with optional filters + pagination (admin view)."""
-    stmt = select(Order)
+    stmt = select(Order).options(
+        noload(Order.history), noload(Order.assignment_logs),
+    )
     if status_filter:
         statuses = ORDER_STATUS_GROUPS.get(
             status_filter,
@@ -98,7 +100,7 @@ def get_order(
     admin: User = Depends(require_role("admin")),
 ):
     """Any order's full detail incl. history (admin sees all)."""
-    order = db.get(Order, order_id)
+    order = db.get(Order, order_id, options=[noload(Order.assignment_logs)])
     if order is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Order not found")
     return order

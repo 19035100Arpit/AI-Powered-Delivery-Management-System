@@ -16,7 +16,7 @@ export default function AssistantPage() {
         title="AI operations assistant"
         description="Ask about current orders and agent workloads. Proposed changes require your confirmation."
       />
-      <ChatPanel pushToast={push} canPropose />
+      <ChatPanel pushToast={push} role="admin" />
       <Toasts toasts={toasts} onDismiss={remove} />
     </div>
   );

@@ -14,15 +14,25 @@ import json
 from datetime import timedelta
 
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only, noload
 
 from ..constants import ORDER_STATUSES, PRIORITIES, TERMINAL_STATUSES
 from ..models import Agent, AssignmentLog, Order, PendingAction, User
-from ..services.assignment import score_candidate, active_order_count, now_utc
+from ..services.assignment import score_candidate, now_utc
 from ..services.admin import AdminActionError
-from ..services.metrics import is_delayed, workload_per_agent
+from ..services.metrics import (
+    active_order_counts_per_agent, is_delayed, workload_per_agent,
+)
 
 PROPOSAL_TTL_MINUTES = 10
+_ORDER_WITHOUT_RELATIONSHIPS = (
+    noload(Order.history),
+    noload(Order.assignment_logs),
+)
+
+
+def _get_order_without_relationships(db: Session, order_id: int) -> Order | None:
+    return db.get(Order, order_id, options=_ORDER_WITHOUT_RELATIONSHIPS)
 
 
 # ---------------------------------------------------------------- read-only --
@@ -61,6 +71,7 @@ def get_orders_by_status(
     ).scalar_one()
     rows = db.execute(
         select(Order, User.name)
+        .options(noload(Order.history), noload(Order.assignment_logs))
         .outerjoin(User, Order.agent_id == User.id)
         .where(filter_by_status)
         .order_by(Order.expected_at, Order.id)
@@ -92,6 +103,17 @@ def get_at_risk_orders(db: Session, admin_id: int, limit: int = 10) -> str:
     """Non-terminal orders that are delayed now (§8 delayed definition)."""
     rows = db.execute(
         select(Order, Agent)
+        .options(
+            load_only(
+                Order.id, Order.status, Order.priority, Order.agent_id,
+                Order.customer_name, Order.expected_at, Order.delivery_address,
+                Order.pickup_lat, Order.pickup_lng, Order.delivery_lat,
+                Order.delivery_lng,
+            ),
+            load_only(Agent.user_id, Agent.lat, Agent.lng),
+            noload(Order.history),
+            noload(Order.assignment_logs),
+        )
         .outerjoin(Agent, Order.agent_id == Agent.user_id)
         .where(Order.status.notin_(TERMINAL_STATUSES))
         .order_by(Order.expected_at)
@@ -118,7 +140,7 @@ def get_agent_workloads(db: Session, admin_id: int) -> str:
 
 def get_order(db: Session, admin_id: int, order_id: int) -> str:
     """One order's detail. Admins see all; unknown id -> error string."""
-    o = db.get(Order, order_id)
+    o = _get_order_without_relationships(db, order_id)
     if o is None:
         return f"Error: order #{order_id} does not exist"
     return json.dumps({
@@ -137,7 +159,7 @@ def get_order(db: Session, admin_id: int, order_id: int) -> str:
 
 def explain_assignment(db: Session, admin_id: int, order_id: int) -> str:
     """The stored assignment log: scoring breakdown + human reason (§7)."""
-    o = db.get(Order, order_id)
+    o = _get_order_without_relationships(db, order_id)
     if o is None:
         return f"Error: order #{order_id} does not exist"
     logs = db.execute(
@@ -160,18 +182,19 @@ def explain_assignment(db: Session, admin_id: int, order_id: int) -> str:
 
 def suggest_agent(db: Session, admin_id: int, order_id: int) -> str:
     """Read-only §7 scoring: who WOULD win this order (no assignment)."""
-    o = db.get(Order, order_id)
+    o = _get_order_without_relationships(db, order_id)
     if o is None:
         return f"Error: order #{order_id} does not exist"
     if o.status in TERMINAL_STATUSES:
         return f"Error: order #{order_id} is {o.status} (terminal)"
 
     agents = db.execute(select(Agent).order_by(Agent.user_id)).scalars().all()
+    active_counts = active_order_counts_per_agent(db)
     candidates = []
     for a in agents:
         if not a.is_available:
             continue
-        active = active_order_count(db, a.user_id)
+        active = active_counts.get(a.user_id, 0)
         if active >= a.max_active:
             continue
         score, dist = score_candidate(a, active, o.priority, o.pickup_lat, o.pickup_lng)
@@ -214,7 +237,7 @@ def propose_reassign(db: Session, admin_id: int, order_id: int, agent_id: int) -
     is written. Confirm re-runs the SAME validation before executing."""
     from ..services.admin import validate_reassign
 
-    o = db.get(Order, order_id)
+    o = _get_order_without_relationships(db, order_id)
     if o is None:
         return f"Error: order #{order_id} does not exist"
     a = db.get(Agent, agent_id)
@@ -238,7 +261,7 @@ def propose_priority_change(db: Session, admin_id: int, order_id: int,
     """PROPOSE a priority change. Same pure validate-first rule."""
     from ..services.admin import validate_priority
 
-    o = db.get(Order, order_id)
+    o = _get_order_without_relationships(db, order_id)
     if o is None:
         return f"Error: order #{order_id} does not exist"
 

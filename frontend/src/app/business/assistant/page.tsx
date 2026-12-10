@@ -14,7 +14,7 @@ export default function BusinessAssistantPage() {
         title="AI assistant"
         description="Ask questions about your orders and delivery performance."
       />
-      <ChatPanel pushToast={push} />
+      <ChatPanel pushToast={push} role="business" />
       <Toasts toasts={toasts} onDismiss={remove} />
     </div>
   );

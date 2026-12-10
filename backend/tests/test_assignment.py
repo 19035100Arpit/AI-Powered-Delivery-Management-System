@@ -4,6 +4,7 @@ rejection flow, unavailable-agent flow, capacity cap, PENDING fallback.
 Uses the transactional db fixture; all triggers run inside it.
 """
 import pytest
+from sqlalchemy import event
 
 from app.constants import ACCEPTED, ASSIGNED, DELIVERED, PENDING, URGENT, NORMAL
 from app.models import Agent, AssignmentLog, Order, User
@@ -144,6 +145,35 @@ def test_capacity_cap_three_active(db, business_user):
     order, _ = create_order(db, business_user, _mk_payload(), "key-5")
     assert order.agent_id == free_user.id
     assert order.agent_id != full_user.id
+
+
+def test_assignment_batches_active_order_locks(db, business_user):
+    agents = [
+        _mk_agent(db, f"batch-{i}@t.com", lat=28.63, lng=77.22)[1]
+        for i in range(5)
+    ]
+    order = mk_order(db, business_user.id, status=PENDING)
+    statements = []
+    connection = db.connection()
+
+    def record_statement(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith("SELECT"):
+            statements.append(statement)
+
+    event.listen(connection, "before_cursor_execute", record_statement)
+    try:
+        assigned = assign_order(db, order.id)
+    finally:
+        event.remove(connection, "before_cursor_execute", record_statement)
+
+    active_order_reads = [
+        statement for statement in statements
+        if "from orders" in statement.lower() and "where orders.agent_id" in statement.lower()
+    ]
+    assert assigned is True
+    assert order.agent_id == agents[0].user_id
+    assert len(active_order_reads) == 1
+    assert "for update" in active_order_reads[0].lower()
 
 
 def change_status_helper(db, order, target, actor_id):

@@ -14,7 +14,7 @@ export default function AgentAssistantPage() {
         title="AI assistant"
         description="Ask questions about your assigned deliveries and workload."
       />
-      <ChatPanel pushToast={push} />
+      <ChatPanel pushToast={push} role="agent" />
       <Toasts toasts={toasts} onDismiss={remove} />
     </div>
   );

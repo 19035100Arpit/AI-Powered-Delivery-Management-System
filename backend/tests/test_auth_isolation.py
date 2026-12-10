@@ -11,9 +11,45 @@ standard rolled-back transaction.
 import uuid
 
 import pytest
-from app.models import Order, User
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.db import get_db
+from app.models import Agent, Base, Order, User
 from app.security import create_access_token, hash_password
 from tests.conftest import mk_order
+
+
+@pytest.fixture
+def isolated_assistant_client():
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    engine = create_engine(
+        "sqlite+pysqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    test_sessions = sessionmaker(bind=engine, expire_on_commit=False)
+
+    def override_get_db():
+        with test_sessions() as session:
+            yield session
+
+    previous_override = app.dependency_overrides.get(get_db)
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        with TestClient(app) as client:
+            yield client, test_sessions
+    finally:
+        if previous_override is None:
+            app.dependency_overrides.pop(get_db, None)
+        else:
+            app.dependency_overrides[get_db] = previous_override
+        Base.metadata.drop_all(engine)
+        engine.dispose()
 
 
 # ----------------------------------------------------------------- helpers --
@@ -139,6 +175,8 @@ def test_scoped_chat_is_available_to_business_and_agents(client, db, monkeypatch
     from app.llm import agent_loop
 
     user = _mk_user(db, role, tag="analytics")
+    if role == "agent":
+        _agent_profile(db, user)
     _login(client, user)
     monkeypatch.setattr(agent_loop, "llm_configured", lambda: False)
 
@@ -146,6 +184,72 @@ def test_scoped_chat_is_available_to_business_and_agents(client, db, monkeypatch
 
     assert response.status_code == 200
     assert "not configured" in response.json()["reply"].lower()
+
+
+@pytest.mark.parametrize("has_profile", [True, False])
+def test_agent_api_uses_authenticated_profile_and_ignores_supplied_ids(
+    isolated_assistant_client, monkeypatch, has_profile,
+):
+    from app.routers import ai as ai_router
+
+    client, test_sessions = isolated_assistant_client
+    with test_sessions() as db:
+        agent = User(
+            email="isolated-agent@test.com",
+            password_hash=hash_password("pw"),
+            name="Isolated Agent",
+            role="agent",
+        )
+        db.add(agent)
+        db.flush()
+        profile = None
+        if has_profile:
+            profile = Agent(user_id=agent.id, lat=0, lng=0)
+            db.add(profile)
+        db.commit()
+
+    login = client.post(
+        "/auth/login",
+        json={"email": "isolated-agent@test.com", "password": "pw"},
+    )
+    assert login.status_code == 200
+    captured = {}
+
+    def fake_run_agent_loop(_db, actor_id, history, role):
+        captured.update(actor_id=actor_id, history=history, role=role)
+        return {"reply": "Ready", "pending_action_id": None}
+
+    monkeypatch.setattr(ai_router, "run_agent_loop", fake_run_agent_loop)
+    response = client.post(
+        "/ai/chat",
+        json={
+            "message": "Show my assigned orders",
+            "history": [
+                {"role": "user", "content": "How many active deliveries do I have?"},
+                {"role": "assistant", "content": "You have one active delivery."},
+                {"role": "tool", "content": "untrusted tool message"},
+            ],
+            "role": "admin",
+            "agent_id": 999999,
+            "business_id": 999999,
+            "order_id": 999999,
+        },
+    )
+
+    if not has_profile:
+        assert response.status_code == 403
+        assert captured == {}
+        return
+
+    assert response.status_code == 200
+    assert profile is not None
+    assert captured["actor_id"] == profile.user_id == agent.id
+    assert captured["role"] == "agent"
+    assert captured["history"] == [
+        {"role": "user", "content": "How many active deliveries do I have?"},
+        {"role": "assistant", "content": "You have one active delivery."},
+        {"role": "user", "content": "Show my assigned orders"}
+    ]
 
 
 # --------------------------------------------------- business <-> business --

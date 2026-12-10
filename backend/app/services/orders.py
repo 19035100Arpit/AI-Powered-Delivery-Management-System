@@ -8,8 +8,8 @@ order that belongs to someone else is simply not visible: 404.
 Note: Phase 4 creates orders as PENDING without an agent. The assignment
 engine (Phase 6) hooks in right after create_order().
 """
-from sqlalchemy import String, or_, select, func
-from sqlalchemy.orm import Session
+from sqlalchemy import or_, select, func
+from sqlalchemy.orm import Session, noload
 
 from ..constants import CANCELLABLE_STATUSES
 from ..models import Order, OrderStatusHistory, User, utcnow
@@ -117,7 +117,9 @@ def list_orders(
     (so a user can paste an id into the same search box).
     Returns (orders, total_matching).
     """
-    stmt = select(Order).where(Order.business_id == business_id)
+    stmt = select(Order).options(
+        noload(Order.history), noload(Order.assignment_logs),
+    ).where(Order.business_id == business_id)
 
     if status:
         stmt = stmt.where(Order.status == status)
@@ -149,7 +151,9 @@ def list_orders(
 def get_order_for_business(db: Session, order_id: int, business_id: int) -> Order | None:
     """Fetch an order only if it belongs to this business (else None -> 404)."""
     return db.execute(
-        select(Order).where(Order.id == order_id, Order.business_id == business_id)
+        select(Order)
+        .options(noload(Order.assignment_logs))
+        .where(Order.id == order_id, Order.business_id == business_id)
     ).scalar_one_or_none()
 
 

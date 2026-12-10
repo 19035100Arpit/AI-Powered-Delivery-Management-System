@@ -164,7 +164,7 @@ def _fallback_relevance(question: str, tables: dict[str, Any]) -> set[str]:
 
 
 def get_relevant_schema(db: Session, question: str) -> str:
-    """Use the LLM to select tables, then return details for them and FK neighbors."""
+    """Select likely tables, using the LLM only when fallback candidates are ambiguous."""
     tables = discover_schema(db)
     if not tables:
         return json.dumps({"error": "No queryable application tables were discovered."})
@@ -174,31 +174,33 @@ def get_relevant_schema(db: Session, question: str) -> str:
         return json.dumps({
             "error": "I could not identify relevant database tables. Please clarify what records or measure you mean."
         })
-    catalog = {
-        name: [column["name"] for column in _llm_table_metadata(table)["columns"]]
-        for name, table in tables.items() if name in candidates
-    }
-    prompt = [
-        {
-            "role": "system",
-            "content": (
-                "Select the database tables needed to answer the user's analytics request. "
-                "Return only JSON in the form {\"tables\":[\"actual_table_name\"]}. "
-                "Use only names from the supplied catalog. Do not generate SQL."
-            ),
-        },
-        {"role": "user", "content": json.dumps({"question": question, "catalog": catalog})},
-    ]
-    try:
-        response = chat_completion(prompt)
-        content = response.choices[0].message.content or ""
-        selection = json.loads(content)
-        selected = {
-            name for name in selection.get("tables", [])
-            if isinstance(name, str) and name in candidates
+    selected = candidates if len(candidates) == 1 else set()
+    if len(candidates) > 1:
+        catalog = {
+            name: [column["name"] for column in _llm_table_metadata(table)["columns"]]
+            for name, table in tables.items() if name in candidates
         }
-    except (ValueError, TypeError, KeyError, AttributeError, IndexError):
-        selected = set()
+        prompt = [
+            {
+                "role": "system",
+                "content": (
+                    "Select the database tables needed to answer the user's analytics request. "
+                    "Return only JSON in the form {\"tables\":[\"actual_table_name\"]}. "
+                    "Use only names from the supplied catalog. Do not generate SQL."
+                ),
+            },
+            {"role": "user", "content": json.dumps({"question": question, "catalog": catalog})},
+        ]
+        try:
+            response = chat_completion(prompt)
+            content = response.choices[0].message.content or ""
+            selection = json.loads(content)
+            selected = {
+                name for name in selection.get("tables", [])
+                if isinstance(name, str) and name in candidates
+            }
+        except (ValueError, TypeError, KeyError, AttributeError, IndexError):
+            selected = set()
 
     if not selected:
         selected = candidates

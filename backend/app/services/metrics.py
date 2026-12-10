@@ -13,15 +13,15 @@ Delayed definition (Section 8):
 All business logic here; routers/admin.py is a thin wrapper. Every query is
 admin-scoped by definition (admins see all data — no extra filter needed).
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only, noload
 
 from ..constants import (
-    ACCEPTED, ACTIVE_STATUSES, ASSIGNED, ASSUMED_SPEED_KMH, CANCELLED,
+    ACTIVE_STATUSES, ASSUMED_SPEED_KMH, CANCELLED,
     DELIVERED, DELIVERY_FAILED, PENDING, PENDING_WAIT_PENALTY_MIN,
-    PICKED_UP, TERMINAL_STATUSES,
+    TERMINAL_STATUSES,
 )
 from ..models import Agent, Order, User
 from .geo import haversine_km
@@ -72,36 +72,44 @@ def is_delayed(order: Order, agent: Agent | None, now: datetime | None = None) -
     return expected_at < now or now + _minutes(remaining) > expected_at
 
 
-def _minutes(m: float) -> "object":
+def _minutes(m: float) -> timedelta:
     """timedelta of m minutes (kept as a tiny helper for readability)."""
-    from datetime import timedelta
     return timedelta(minutes=m)
+
+
+def active_order_counts_per_agent(db: Session) -> dict[int, int]:
+    """Count active orders in one query for read-only workload summaries."""
+    return dict(db.execute(
+        select(Order.agent_id, func.count())
+        .where(
+            Order.agent_id.is_not(None),
+            Order.status.in_(ACTIVE_STATUSES),
+        )
+        .group_by(Order.agent_id)
+    ).all())
 
 
 def workload_per_agent(db: Session) -> list[dict]:
     """Every agent with active/max_active counts (for the workload table)."""
     rows = db.execute(
-        select(Agent, User)
+        select(
+            Agent.user_id, User.name, User.email, Agent.is_available, Agent.max_active,
+        )
         .join(User, Agent.user_id == User.id)
         .order_by(User.id)
     ).all()
-    result: list[dict] = []
-    for agent, user in rows:
-        active = db.execute(
-            select(func.count()).select_from(Order).where(
-                Order.agent_id == agent.user_id,
-                Order.status.in_(ACTIVE_STATUSES),
-            )
-        ).scalar_one()
-        result.append({
-            "agent_id": agent.user_id,
-            "name": user.name,
-            "email": user.email,
-            "is_available": agent.is_available,
-            "active_orders": active,
-            "max_active": agent.max_active,
-        })
-    return result
+    active_counts = active_order_counts_per_agent(db)
+    return [
+        {
+            "agent_id": agent_id,
+            "name": name,
+            "email": email,
+            "is_available": is_available,
+            "active_orders": active_counts.get(agent_id, 0),
+            "max_active": max_active,
+        }
+        for agent_id, name, email, is_available, max_active in rows
+    ]
 
 
 def delayed_order_ids(db: Session, now: datetime | None = None) -> list[int]:
@@ -109,6 +117,15 @@ def delayed_order_ids(db: Session, now: datetime | None = None) -> list[int]:
     comparison_time = now or now_utc()
     rows = db.execute(
         select(Order, Agent)
+        .options(
+            load_only(
+                Order.id, Order.status, Order.expected_at, Order.pickup_lat,
+                Order.pickup_lng, Order.delivery_lat, Order.delivery_lng,
+            ),
+            load_only(Agent.user_id, Agent.lat, Agent.lng),
+            noload(Order.history),
+            noload(Order.assignment_logs),
+        )
         .outerjoin(Agent, Order.agent_id == Agent.user_id)
         .where(Order.status.notin_(TERMINAL_STATUSES))
     ).all()
@@ -119,21 +136,14 @@ def admin_metrics(db: Session) -> dict:
     """The 8 numbers GET /admin/metrics returns (Section 8)."""
     now = now_utc()
 
-    total = db.execute(select(func.count()).select_from(Order)).scalar_one()
-    pending = db.execute(
-        select(func.count()).select_from(Order).where(Order.status == PENDING)
-    ).scalar_one()
-    active = db.execute(
-        select(func.count()).select_from(Order).where(Order.status.in_(ACTIVE_STATUSES))
-    ).scalar_one()
-    completed = db.execute(
-        select(func.count()).select_from(Order).where(Order.status == DELIVERED)
-    ).scalar_one()
-    failed = db.execute(
-        select(func.count()).select_from(Order).where(
-            Order.status.in_([DELIVERY_FAILED, CANCELLED])
-        )
-    ).scalar_one()
+    status_counts = dict(db.execute(
+        select(Order.status, func.count()).group_by(Order.status)
+    ).all())
+    total = sum(status_counts.values())
+    pending = status_counts.get(PENDING, 0)
+    active = sum(status_counts.get(status, 0) for status in ACTIVE_STATUSES)
+    completed = status_counts.get(DELIVERED, 0)
+    failed = sum(status_counts.get(status, 0) for status in (DELIVERY_FAILED, CANCELLED))
 
     # Delayed needs the order + its agent (for the travel estimate): join.
     delayed = len(delayed_order_ids(db, now))

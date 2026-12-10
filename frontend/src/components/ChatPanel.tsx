@@ -8,6 +8,7 @@ import { ActionConfirmCard } from "@/components/ActionConfirmCard";
 import { useChat } from "@/hooks/useChat";
 import { Toast } from "@/components/toast";
 import { Icon } from "@/components/Icon";
+import type { Role } from "@/lib/types";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
@@ -58,22 +59,81 @@ function normalizeEscapedMarkdown(content: string) {
     .replace(/\\~\\~([^~\n]+?)\\~\\~/g, "~~$1~~");
 }
 
-const SUGGESTIONS = [
-  "How many orders are pending right now?",
-  "Which orders are at risk of missing their ETA?",
-  "Show me the agent workloads",
-];
+const ASSISTANT_CONFIG: Record<
+  Role,
+  {
+    title: string;
+    subtitle: string;
+    welcome: string;
+    description: string;
+    placeholder: string;
+    footer: string;
+    suggestions: readonly string[];
+  }
+> = {
+  admin: {
+    title: "Operations assistant",
+    subtitle: "System-wide order and agent insights",
+    welcome: "How can I help with today’s operations?",
+    description:
+      "Ask about orders, delays or agent workloads. Proposed changes require your confirmation before they are applied.",
+    placeholder: "Ask about orders, delays, or agent workloads",
+    footer: "Review and confirm proposed changes before they are applied.",
+    suggestions: [
+      "How many orders are pending?",
+      "Show me agent workloads.",
+      "Which agents have reached full capacity?",
+      "Which businesses have the most orders?",
+      "Show delayed orders.",
+      "Compare order completion rates.",
+    ],
+  },
+  agent: {
+    title: "Delivery assistant",
+    subtitle: "Your assigned deliveries and workload",
+    welcome: "What do you need to know about your deliveries?",
+    description:
+      "Ask about your assigned orders, delivery details, statuses, and workload. Answers are limited to deliveries assigned to your account.",
+    placeholder: "Ask about your assigned deliveries",
+    footer: "Only records assigned to your account are available to this assistant.",
+    suggestions: [
+      "Show me my assigned deliveries.",
+      "Which of my orders are pending?",
+      "Where do I need to deliver my next order?",
+      "Show my delayed deliveries.",
+      "What is my current workload?",
+      "Show the delivery instructions for my assigned orders.",
+      "How many deliveries have I completed?",
+      "Which of my assigned orders need attention?",
+    ],
+  },
+  business: {
+    title: "Business assistant",
+    subtitle: "Your orders and delivery performance",
+    welcome: "How can I help with your deliveries?",
+    description:
+      "Ask about your orders, delivery progress, and performance. Answers are limited to records this account is authorized to access.",
+    placeholder: "Ask about your orders or delivery progress",
+    footer: "Your assistant can only access records authorized for this account.",
+    suggestions: [
+      "How many of my orders are pending?",
+      "Show my recent orders.",
+      "Which of my orders are delayed?",
+    ],
+  },
+};
 
 export function ChatPanel({
   pushToast,
-  canPropose = false,
+  role,
 }: {
   pushToast: (kind: Toast["kind"], message: string) => void;
-  canPropose?: boolean;
+  role: Role;
 }) {
   const { messages, loading, error, send, confirmAction, cancelAction } = useChat();
   const [draft, setDraft] = useState("");
   const bottomRef = useRef<HTMLDivElement>(null);
+  const assistant = ASSISTANT_CONFIG[role];
 
   // Keep the newest message in view.
   useEffect(() => {
@@ -107,8 +167,8 @@ export function ChatPanel({
             <Icon name="assistant" size={20} />
           </span>
           <div>
-            <h2 className="text-sm font-semibold text-slate-900">Operations assistant</h2>
-            <p className="mt-0.5 text-[11px] text-slate-500">Order and agent insights</p>
+            <h2 className="text-sm font-semibold text-slate-900">{assistant.title}</h2>
+            <p className="mt-0.5 text-[11px] text-slate-500">{assistant.subtitle}</p>
           </div>
         </div>
         <span className="rounded-full border border-slate-200 px-2.5 py-1 text-[10px] font-semibold text-slate-500">
@@ -122,14 +182,10 @@ export function ChatPanel({
             <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-orange-50 text-orange-600">
               <Icon name="assistant" size={22} />
             </span>
-            <p className="mt-4 text-sm font-semibold text-slate-900">How can I help with today’s operations?</p>
-            <p className="mt-1.5 text-xs leading-5 text-slate-500">
-              {canPropose
-                ? "Ask about orders, delays or agent workloads. To move an order or change a priority, the assistant proposes an action you confirm here."
-                : "Ask about your orders, deliveries or workload. Answers are limited to data this account is authorized to access."}
-            </p>
+            <p className="mt-4 text-sm font-semibold text-slate-900">{assistant.welcome}</p>
+            <p className="mt-1.5 text-xs leading-5 text-slate-500">{assistant.description}</p>
             <div className="mt-5 grid gap-2 sm:grid-cols-3">
-              {SUGGESTIONS.map((s) => (
+              {assistant.suggestions.map((s) => (
                 <button
                   key={s}
                   onClick={() => send(s)}
@@ -169,7 +225,7 @@ export function ChatPanel({
                   m.content
                 )}
               </div>
-              {m.action && (
+              {role === "admin" && m.action && (
                 <ActionConfirmCard
                   action={m.action}
                   onConfirm={() => handleConfirm(m.action!.id)}
@@ -204,7 +260,7 @@ export function ChatPanel({
           <input
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            placeholder={loading ? "Waiting for the assistant…" : "Ask about orders, delays, or agent workloads"}
+            placeholder={loading ? "Waiting for the assistant…" : assistant.placeholder}
             disabled={loading}
             aria-label="Message the operations assistant"
             className="min-w-0 flex-1 bg-transparent px-3 py-2 text-sm text-slate-800 outline-none placeholder:text-slate-400 disabled:opacity-60"
@@ -219,9 +275,7 @@ export function ChatPanel({
           </button>
         </div>
         <p className="mt-2 text-center text-[10px] text-slate-400">
-          {canPropose
-            ? "Review and confirm proposed changes before they are applied."
-            : "Your assistant can only access records authorized for this account."}
+          {assistant.footer}
         </p>
       </form>
     </section>

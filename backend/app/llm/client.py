@@ -4,9 +4,16 @@ Nothing provider-specific: one OpenAI-compatible client pointed at
 LLM_BASE_URL with LLM_API_KEY, model name from LLM_MODEL. Any gateway that
 speaks the OpenAI protocol works (the platform's own gateway in dev).
 """
+from functools import lru_cache
+
 from openai import OpenAI
 
 from ..config import settings
+
+
+@lru_cache(maxsize=1)
+def _client_for_config(base_url: str | None, api_key: str) -> OpenAI:
+    return OpenAI(base_url=base_url, api_key=api_key)
 
 
 def get_client() -> OpenAI:
@@ -15,9 +22,9 @@ def get_client() -> OpenAI:
     Raises nothing here — callers decide how to surface a missing config
     (routers/ai.py returns a friendly "not configured" message).
     """
-    return OpenAI(
-        base_url=settings.llm_base_url or None,
-        api_key=settings.llm_api_key or "not-set",
+    return _client_for_config(
+        settings.llm_base_url or None,
+        settings.llm_api_key or "not-set",
     )
 
 

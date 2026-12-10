@@ -52,9 +52,7 @@ class User(Base):
     created_at = Column(DateTime, nullable=False, default=utcnow)
 
     # One-to-one extension for agents (None for admin/business users)
-    agent_profile = relationship(
-        "Agent", back_populates="user", uselist=False, lazy="joined"
-    )
+    agent_profile = relationship("Agent", back_populates="user", uselist=False)
 
 
 class Agent(Base):

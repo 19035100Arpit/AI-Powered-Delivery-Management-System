@@ -26,9 +26,10 @@ availability, or finishes an order.
 
 "Active order" = status in (ASSIGNED, ACCEPTED, PICKED_UP).
 """
+from collections import Counter
 from datetime import datetime, timezone
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..constants import (
@@ -62,6 +63,24 @@ def active_order_count(db: Session, agent_user_id: int) -> int:
             ).with_for_update()
         ).scalars().all()
     )
+
+
+def _active_order_counts_for_update(
+    db: Session, agent_user_ids: list[int],
+) -> dict[int, int]:
+    """Lock active orders for candidates in one stable, ordered read."""
+    if not agent_user_ids:
+        return {}
+    rows = db.execute(
+        select(Order.agent_id)
+        .where(
+            Order.agent_id.in_(agent_user_ids),
+            Order.status.in_(ACTIVE_STATUSES),
+        )
+        .order_by(Order.agent_id, Order.id)
+        .with_for_update()
+    ).scalars()
+    return dict(Counter(rows))
 
 
 def score_candidate(
@@ -119,13 +138,16 @@ def assign_order(db: Session, order_id: int) -> bool:
 
     rejected = set(order.rejected_agent_ids or [])
     eligible: list[tuple[Agent, int, float, float]] = []  # (agent, active, score, dist)
+    eligible_agents = [
+        agent for agent in candidates
+        if agent.user_id not in rejected and agent.user_id != order.agent_id
+    ]
+    active_counts = _active_order_counts_for_update(
+        db, [agent.user_id for agent in eligible_agents],
+    )
 
-    for agent in candidates:
-        if agent.user_id in rejected:
-            continue
-        if agent.user_id == order.agent_id:
-            continue  # paranoia: never re-assign to the same agent
-        active = active_order_count(db, agent.user_id)
+    for agent in eligible_agents:
+        active = active_counts.get(agent.user_id, 0)
         if active >= agent.max_active:
             continue  # capacity cap (Section 7: max_active, default 3)
         score, dist = score_candidate(
