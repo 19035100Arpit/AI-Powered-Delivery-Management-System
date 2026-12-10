@@ -6,6 +6,7 @@
 export const dynamic = "force-dynamic";
 
 import { useEffect, useState } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { apiGet } from "@/lib/api";
 import { AgentWorkloadTable } from "@/components/AgentWorkloadTable";
 import type { AgentWorkload } from "@/lib/types";
@@ -21,18 +22,31 @@ interface Business {
 }
 
 export default function AdminAgentsPage() {
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const searchParamsText = searchParams.toString();
+  const availableOnly = searchParams.get("available") === "true";
   const [agents, setAgents] = useState<AgentWorkload[] | null>(null);
   const [businesses, setBusinesses] = useState<Business[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     Promise.all([
-      apiGet<AgentWorkload[]>("/admin/agents"),
+      apiGet<AgentWorkload[]>(availableOnly ? "/admin/agents?available=true" : "/admin/agents"),
       apiGet<Business[]>("/admin/businesses"),
     ])
       .then(([a, b]) => { setAgents(a); setBusinesses(b); })
       .catch((e) => setError(e instanceof Error ? e.message : "Failed to load"));
-  }, []);
+  }, [availableOnly]);
+
+  function setAvailabilityFilter(value: string) {
+    const params = new URLSearchParams(searchParamsText);
+    if (value === "available") params.set("available", "true");
+    else params.delete("available");
+    const nextSearch = params.toString();
+    router.replace(`${pathname}${nextSearch ? `?${nextSearch}` : ""}`, { scroll: false });
+  }
 
   if (error) {
     return (
@@ -75,9 +89,22 @@ export default function AdminAgentsPage() {
             <h2 className="text-base font-semibold text-slate-900">Delivery agents</h2>
             <p className="mt-1 text-xs text-slate-500">{agents.length} agent{agents.length === 1 ? "" : "s"} in the directory</p>
           </div>
-          <span className="rounded-full bg-orange-50 px-3 py-1 text-[11px] font-semibold text-orange-700">
-            {agents.filter((agent) => agent.is_available).length} available
-          </span>
+          <div className="flex items-center gap-3">
+            <label>
+              <span className="sr-only">Filter agents by availability</span>
+              <select
+                value={availableOnly ? "available" : "all"}
+                onChange={(event) => setAvailabilityFilter(event.target.value)}
+                className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 outline-none transition focus:border-orange-400 focus:ring-4 focus:ring-orange-100"
+              >
+                <option value="all">All agents</option>
+                <option value="available">Available only</option>
+              </select>
+            </label>
+            <span className="rounded-full bg-orange-50 px-3 py-1 text-[11px] font-semibold text-orange-700">
+              {agents.filter((agent) => agent.is_available).length} available
+            </span>
+          </div>
         </div>
         <AgentWorkloadTable agents={agents} />
       </section>

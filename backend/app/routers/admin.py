@@ -9,6 +9,9 @@ from sqlalchemy.orm import Session
 from ..db import get_db
 from ..deps import require_role
 from ..models import Agent, Order, User
+from ..constants import (
+    ACTIVE_STATUSES, CANCELLED, DELIVERY_FAILED, ORDER_STATUSES,
+)
 from ..schemas import (
     OrderDetailOut, OrderOut, PaginatedOrders, PriorityChangeRequest,
     ReassignRequest, UserOut,
@@ -19,6 +22,10 @@ from ..services.assignment import reassign_pending
 from ..services.status import InvalidTransition
 
 router = APIRouter(prefix="/admin", tags=["admin"])
+ORDER_STATUS_GROUPS = {
+    "ACTIVE": ACTIVE_STATUSES,
+    "FAILED_CANCELLED": (DELIVERY_FAILED, CANCELLED),
+}
 
 
 @router.get("/metrics")
@@ -34,6 +41,7 @@ def list_orders(
     q: str | None = None,
     business_id: int | None = None,
     agent_id: int | None = None,
+    delayed: bool = False,
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     db: Session = Depends(get_db),
@@ -42,7 +50,19 @@ def list_orders(
     """ALL orders with optional filters + pagination (admin view)."""
     stmt = select(Order)
     if status_filter:
-        stmt = stmt.where(Order.status == status_filter)
+        statuses = ORDER_STATUS_GROUPS.get(
+            status_filter,
+            tuple(value.strip() for value in status_filter.split(",")),
+        )
+        if not statuses or any(value not in ORDER_STATUSES for value in statuses):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Unknown order status filter",
+            )
+        stmt = stmt.where(Order.status.in_(statuses))
+    if delayed:
+        delayed_ids = metrics_service.delayed_order_ids(db)
+        stmt = stmt.where(Order.id.in_(delayed_ids))
     if priority:
         stmt = stmt.where(Order.priority == priority)
     if business_id:
@@ -85,9 +105,16 @@ def get_order(
 
 
 @router.get("/agents", response_model=list[dict])
-def list_agents(db: Session = Depends(get_db), admin: User = Depends(require_role("admin"))):
-    """All agents with live workload (active/max_active)."""
-    return metrics_service.workload_per_agent(db)
+def list_agents(
+    available: bool | None = None,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_role("admin")),
+):
+    """All agents with live workload; optionally filter by availability."""
+    agents = metrics_service.workload_per_agent(db)
+    if available is not None:
+        agents = [agent for agent in agents if agent["is_available"] is available]
+    return agents
 
 
 @router.get("/businesses", response_model=list[UserOut])

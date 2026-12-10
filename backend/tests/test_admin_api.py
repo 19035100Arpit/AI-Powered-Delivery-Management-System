@@ -108,6 +108,48 @@ def test_admin_orders_filters_and_scoping(client, db):
     assert client.get("/admin/orders/999999").status_code == 404
 
 
+def test_admin_order_group_and_delayed_filters_match_metrics(client, db):
+    from datetime import timedelta
+    from app.models import utcnow
+
+    admin, biz, a1, a2 = _make_users(db)
+    future = utcnow() + timedelta(days=1)
+    for order_status in ("PENDING", "ASSIGNED", "ACCEPTED", "PICKED_UP"):
+        mk_order(db, biz.id, status=order_status, expected_at=future)
+    mk_order(db, biz.id, status="DELIVERED", expected_at=utcnow() - timedelta(days=1))
+    mk_order(db, biz.id, status="CANCELLED", expected_at=utcnow() - timedelta(days=1))
+    mk_order(db, biz.id, status="DELIVERY_FAILED", expected_at=utcnow() - timedelta(days=1))
+    delayed = mk_order(
+        db, biz.id, status="ASSIGNED",
+        expected_at=utcnow() - timedelta(hours=1),
+    )
+    delayed.agent_id = a1.id
+
+    _login(client, admin.email)
+    all_orders = client.get("/admin/orders").json()
+    active = client.get("/admin/orders", params={"status": "ACTIVE"}).json()
+    assert active["total"] == 4
+    assert {order["status"] for order in active["items"]} == {
+        "ASSIGNED", "ACCEPTED", "PICKED_UP",
+    }
+
+    failed = client.get("/admin/orders", params={"status": "FAILED_CANCELLED"}).json()
+    assert failed["total"] == 2
+    assert {order["status"] for order in failed["items"]} == {
+        "CANCELLED", "DELIVERY_FAILED",
+    }
+
+    delayed_orders = client.get("/admin/orders", params={"delayed": "true"}).json()
+    metrics = client.get("/admin/metrics").json()
+    completed = client.get("/admin/orders", params={"status": "DELIVERED"}).json()
+    assert all_orders["total"] == metrics["total_orders"]
+    assert active["total"] == metrics["active_orders"]
+    assert completed["total"] == metrics["completed_orders"]
+    assert failed["total"] == metrics["failed_orders"]
+    assert delayed_orders["total"] == metrics["delayed_orders"]
+    assert [order["id"] for order in delayed_orders["items"]] == [delayed.id]
+
+
 def test_agents_and_businesses_lists(client, db):
     admin, biz, a1, a2 = _make_users(db)
     _login(client, admin.email)
@@ -115,6 +157,10 @@ def test_agents_and_businesses_lists(client, db):
     assert len(agents) == 2
     assert {a["agent_id"] for a in agents} == {a1.id, a2.id}
     assert all("active_orders" in a and "max_active" in a for a in agents)
+    available = client.get("/admin/agents", params={"available": "true"}).json()
+    assert [agent["agent_id"] for agent in available] == [a1.id]
+    assert client.get("/admin/agents", params={"available": "false"}).json()[0]["agent_id"] == a2.id
+    assert len(available) == client.get("/admin/metrics").json()["available_agents"]
     businesses = client.get("/admin/businesses").json()
     assert [b["id"] for b in businesses] == [biz.id]
     assert all("password_hash" not in b for b in businesses)

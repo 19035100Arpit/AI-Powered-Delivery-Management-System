@@ -24,8 +24,12 @@ const NAVIGATION: Record<Role, NavigationItem[]> = {
   business: [
     { href: "/business", label: "My orders", icon: "orders" },
     { href: "/business/new", label: "Create order", icon: "plus" },
+    { href: "/business/assistant", label: "AI assistant", icon: "assistant" },
   ],
-  agent: [{ href: "/agent", label: "My deliveries", icon: "truck" }],
+  agent: [
+    { href: "/agent", label: "My deliveries", icon: "truck" },
+    { href: "/agent/assistant", label: "AI assistant", icon: "assistant" },
+  ],
 };
 
 const ROLE_LABEL: Record<Role, string> = {

@@ -1,8 +1,8 @@
 # Delivery Management System
 
 Multi-user delivery management: **businesses** place orders, **agents**
-accept and deliver them, **admins** monitor everything and drive an AI
-operations assistant that proposes (but never executes) operational changes.
+accept and deliver them, and all roles receive scoped AI analytics. Admins
+can also propose (but never directly execute) operational changes.
 
 - `backend/` — FastAPI (Python 3.11+), SQLAlchemy 2.0, Pydantic v2
 - `frontend/` — Next.js App Router (TypeScript, Tailwind CSS)
@@ -23,7 +23,8 @@ browser ── same-origin /api/* ── Next.js rewrite ── FastAPI ── P
   `status.py` (status machine), `orders.py` (creation/idempotency),
   `assignment.py` (scoring engine), `agents.py` (agent flows),
   `metrics.py` (admin KPIs), `admin.py` (manual overrides), `ai_tools.py`
-  (assistant tools).
+  (assistant tools), and `dynamic_database.py` (schema discovery and
+  guarded read-only analytics).
 - **One door for every status change.** `services/status.change_status()`
   validates the transition against `ALLOWED_TRANSITIONS` and writes the
   `order_status_history` row in the **same transaction**. No other code path
@@ -35,6 +36,13 @@ browser ── same-origin /api/* ── Next.js rewrite ── FastAPI ── P
   (10-minute expiry) that execute through the *same* admin service functions
   as the manual UI — after the admin presses Confirm, and only after
   re-validation at confirm time.
+- **Dynamic analytics is read-only.** The assistant discovers relevant
+  tables and relationships from SQLAlchemy inspection, generates SQL at
+  runtime, and validates it with SQLGlot before execution. Admin analytics
+  are global; business queries are restricted to that business's orders;
+  delivery-agent queries are restricted to orders assigned to that agent.
+  Credentials, email addresses, and customer phone numbers are excluded from
+  model context and SQL results. Writes remain on the existing action flows.
 
 ## Status machine
 
@@ -126,8 +134,8 @@ cd ../frontend
 npm install
 npm run dev                   # http://localhost:3000  (BACKEND_URL=http://localhost:8000)
 
-# --- tests (136: status machine, idempotency, assignment, concurrency,
-#     admin, AI actions, auth isolation — real DB, rolled back per test) ---
+# --- tests: status machine, idempotency, assignment, concurrency, admin,
+#     AI actions, dynamic SQL validation, and auth isolation ---
 cd ../backend
 pytest -q
 ```
@@ -198,6 +206,13 @@ Create a **Web Service** from your Git repo, root directory `backend/`:
 | `LLM_MODEL` | a model on that provider that supports **tool calling** | The assistant is tool-driven |
 | `LLM_MAX_STEPS` | `5` | Max tool-calling turns per chat message |
 
+Dynamic analytics has a 5-second database statement timeout and a 200-row
+result cap. Schema metadata is cached for five minutes and can be refreshed
+in-process with `refresh_schema_cache()`; it needs no Supabase schema
+migration or additional environment variable. `sqlglot` is installed from
+`backend/requirements.txt` by the normal Render build. Never put
+`DATABASE_URL` or `LLM_API_KEY` in Vercel/frontend variables.
+
 Notes:
 - The API paths are `/auth/*`, `/orders/*`, `/agent/*`, `/admin/*`, `/ai/*` —
   there is no `/api` prefix on the backend itself; the Next.js rewrite adds it.
@@ -228,6 +243,9 @@ from your Vercel domain and is proxied to the backend with each `/api` call.
    shows metrics.
 4. Try the assistant (Admin → AI Assistant): "How many orders are pending?"
    should answer from live data; a proposal should produce a confirmation card.
+5. Business and delivery-agent users can also ask novel analytics questions
+   from their AI assistant page. The backend scopes business data to owned
+   orders and agent data to assigned orders.
 5. If login loops back to `/login`: re-check `COOKIE_SECURE` (must be `true`
    on HTTPS) and that `BACKEND_URL` has no trailing slash.
 

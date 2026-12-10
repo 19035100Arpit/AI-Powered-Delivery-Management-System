@@ -7,6 +7,7 @@
 export const dynamic = "force-dynamic";
 
 import { useCallback, useEffect, useState } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Order, OrderDetail, Paginated } from "@/lib/types";
 import { apiGet, apiPost, ApiError } from "@/lib/api";
 import { OrderTable } from "@/components/OrderTable";
@@ -21,34 +22,68 @@ import { formatDateTime } from "@/lib/format";
 
 const STATUSES = ["PENDING", "ASSIGNED", "ACCEPTED", "PICKED_UP", "DELIVERED", "CANCELLED", "DELIVERY_FAILED"];
 const PRIORITIES = ["NORMAL", "HIGH", "URGENT"];
+const STATUS_GROUPS = [
+  { value: "ACTIVE", label: "Active orders" },
+  { value: "FAILED_CANCELLED", label: "Failed / cancelled" },
+  { value: "DELAYED", label: "Delayed orders" },
+];
 // Priority change allowed on non-terminal orders (§8).
 const CHANGEABLE = new Set(["PENDING", "ASSIGNED", "ACCEPTED", "PICKED_UP"]);
 
 export default function AdminOrdersPage() {
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const searchParamsText = searchParams.toString();
+  const initialParams = new URLSearchParams(searchParamsText);
+  const initialPage = Number(initialParams.get("page") ?? 1);
+  const initialStatus = initialParams.get("delayed") === "true"
+    ? "DELAYED"
+    : initialParams.get("status") ?? "";
   const [data, setData] = useState<Paginated<Order> | null>(null);
   const [loading, setLoading] = useState(true);
-  const [page, setPage] = useState(1);
-  const [q, setQ] = useState("");
-  const [debouncedQ, setDebouncedQ] = useState("");
-  const [status, setStatus] = useState("");
-  const [priority, setPriority] = useState("");
+  const [page, setPage] = useState(Number.isInteger(initialPage) && initialPage > 0 ? initialPage : 1);
+  const [q, setQ] = useState(initialParams.get("q") ?? "");
+  const [debouncedQ, setDebouncedQ] = useState(initialParams.get("q") ?? "");
+  const [status, setStatus] = useState(initialStatus);
+  const [priority, setPriority] = useState(initialParams.get("priority") ?? "");
 
   const [reassignTarget, setReassignTarget] = useState<Order | null>(null);
   const [detail, setDetail] = useState<OrderDetail | null>(null);
   const { toasts, push, remove } = useToasts();
 
   useEffect(() => {
+    if (q === debouncedQ) return;
     const t = setTimeout(() => { setDebouncedQ(q); setPage(1); }, 350);
     return () => clearTimeout(t);
-  }, [q]);
+  }, [debouncedQ, q]);
 
   const requestOrders = useCallback(async () => {
     const params = new URLSearchParams({ page: String(page), page_size: "10" });
     if (debouncedQ) params.set("q", debouncedQ);
-    if (status) params.set("status", status);
+    if (status === "DELAYED") params.set("delayed", "true");
+    else if (status) params.set("status", status);
     if (priority) params.set("priority", priority);
     return apiGet<Paginated<Order>>(`/admin/orders?${params}`);
   }, [page, debouncedQ, status, priority]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(searchParamsText);
+    params.delete("status");
+    params.delete("delayed");
+    if (status === "DELAYED") params.set("delayed", "true");
+    else if (status) params.set("status", status);
+    if (q) params.set("q", q);
+    else params.delete("q");
+    if (priority) params.set("priority", priority);
+    else params.delete("priority");
+    if (page > 1) params.set("page", String(page));
+    else params.delete("page");
+    const nextSearch = params.toString();
+    if (nextSearch !== searchParamsText) {
+      router.replace(`${pathname}${nextSearch ? `?${nextSearch}` : ""}`, { scroll: false });
+    }
+  }, [page, pathname, priority, q, router, searchParamsText, status]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -59,7 +94,7 @@ export default function AdminOrdersPage() {
     } finally {
       setLoading(false);
     }
-  }, [requestOrders, push]);
+  }, [requestOrders, push, setData, setLoading]);
 
   useEffect(() => {
     let active = true;
@@ -124,6 +159,9 @@ export default function AdminOrdersPage() {
             <span className="sr-only">Filter by status</span>
             <select className={`${controlCls} w-full`} value={status} onChange={(e) => { setLoading(true); setStatus(e.target.value); setPage(1); }}>
               <option value="">All statuses</option>
+              {STATUS_GROUPS.map((group) => (
+                <option key={group.value} value={group.value}>{group.label}</option>
+              ))}
               {STATUSES.map((s) => <option key={s} value={s}>{s.replace("_", " ")}</option>)}
             </select>
           </label>

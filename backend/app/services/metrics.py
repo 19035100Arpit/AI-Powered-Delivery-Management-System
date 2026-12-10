@@ -104,6 +104,17 @@ def workload_per_agent(db: Session) -> list[dict]:
     return result
 
 
+def delayed_order_ids(db: Session, now: datetime | None = None) -> list[int]:
+    """Return IDs matching the exact delayed predicate used by admin metrics."""
+    comparison_time = now or now_utc()
+    rows = db.execute(
+        select(Order, Agent)
+        .outerjoin(Agent, Order.agent_id == Agent.user_id)
+        .where(Order.status.notin_(TERMINAL_STATUSES))
+    ).all()
+    return [order.id for order, agent in rows if is_delayed(order, agent, comparison_time)]
+
+
 def admin_metrics(db: Session) -> dict:
     """The 8 numbers GET /admin/metrics returns (Section 8)."""
     now = now_utc()
@@ -125,12 +136,7 @@ def admin_metrics(db: Session) -> dict:
     ).scalar_one()
 
     # Delayed needs the order + its agent (for the travel estimate): join.
-    rows = db.execute(
-        select(Order, Agent)
-        .outerjoin(Agent, Order.agent_id == Agent.user_id)
-        .where(Order.status.notin_(TERMINAL_STATUSES))
-    ).all()
-    delayed = sum(1 for order, agent in rows if is_delayed(order, agent, now))
+    delayed = len(delayed_order_ids(db, now))
 
     available_agents = db.execute(
         select(func.count()).select_from(Agent).where(Agent.is_available.is_(True))

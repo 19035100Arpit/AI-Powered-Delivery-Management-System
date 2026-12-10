@@ -102,14 +102,14 @@ export default function AdminDashboardPage() {
       />
 
       <section aria-label="Order and agent metrics" className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
-        <MetricCard label="Total orders" value={m.total_orders} icon="orders" />
-        <MetricCard label="Pending orders" value={m.pending_orders} tone="warning" icon="clock" />
-        <MetricCard label="Active orders" value={m.active_orders} tone="default" icon="truck" />
-        <MetricCard label="Completed orders" value={m.completed_orders} tone="success" icon="check" />
-        <MetricCard label="Failed / cancelled" value={m.failed_orders} tone="danger" icon="alert" />
-        <MetricCard label="Delayed orders" value={m.delayed_orders} tone={m.delayed_orders > 0 ? "danger" : "success"} icon="clock" />
-        <MetricCard label="Available agents" value={m.available_agents} tone="success" icon="agents" />
-        <MetricCard label="Total agents" value={m.workload.length} icon="agents" />
+        <MetricCard label="Total orders" value={m.total_orders} href="/admin/orders" icon="orders" />
+        <MetricCard label="Pending orders" value={m.pending_orders} href="/admin/orders?status=PENDING" tone="warning" icon="clock" />
+        <MetricCard label="Active orders" value={m.active_orders} href="/admin/orders?status=ACTIVE" tone="default" icon="truck" />
+        <MetricCard label="Completed orders" value={m.completed_orders} href="/admin/orders?status=DELIVERED" tone="success" icon="check" />
+        <MetricCard label="Failed / cancelled" value={m.failed_orders} href="/admin/orders?status=FAILED_CANCELLED" tone="danger" icon="alert" />
+        <MetricCard label="Delayed orders" value={m.delayed_orders} href="/admin/orders?delayed=true" tone={m.delayed_orders > 0 ? "danger" : "success"} icon="clock" />
+        <MetricCard label="Available agents" value={m.available_agents} href="/admin/agents?available=true" tone="success" icon="agents" />
+        <MetricCard label="Total agents" value={m.workload.length} href="/admin/agents" icon="agents" />
       </section>
 
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_300px]">

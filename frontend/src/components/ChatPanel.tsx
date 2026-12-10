@@ -8,6 +8,55 @@ import { ActionConfirmCard } from "@/components/ActionConfirmCard";
 import { useChat } from "@/hooks/useChat";
 import { Toast } from "@/components/toast";
 import { Icon } from "@/components/Icon";
+import ReactMarkdown, { type Components } from "react-markdown";
+import remarkBreaks from "remark-breaks";
+import remarkGfm from "remark-gfm";
+
+const MARKDOWN_COMPONENTS: Components = {
+  h1: ({ children }) => <h1 className="mb-2 mt-3 text-base font-semibold text-slate-900">{children}</h1>,
+  h2: ({ children }) => <h2 className="mb-2 mt-3 text-sm font-semibold text-slate-900">{children}</h2>,
+  h3: ({ children }) => <h3 className="mb-1 mt-2 text-sm font-semibold text-slate-900">{children}</h3>,
+  p: ({ children }) => <p className="my-1.5 first:mt-0 last:mb-0">{children}</p>,
+  ul: ({ children }) => <ul className="my-2 list-disc space-y-1 pl-5">{children}</ul>,
+  ol: ({ children }) => <ol className="my-2 list-decimal space-y-1 pl-5">{children}</ol>,
+  li: ({ children }) => <li className="pl-0.5">{children}</li>,
+  blockquote: ({ children }) => (
+    <blockquote className="my-2 border-l-2 border-slate-300 pl-3 text-slate-500">
+      {children}
+    </blockquote>
+  ),
+  table: ({ children }) => (
+    <div className="my-3 max-w-full overflow-x-auto rounded-lg border border-slate-200">
+      <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
+        {children}
+      </table>
+    </div>
+  ),
+  th: ({ children }) => (
+    <th className="whitespace-nowrap bg-slate-50 px-3 py-2 font-semibold text-slate-700">
+      {children}
+    </th>
+  ),
+  td: ({ children }) => (
+    <td className="whitespace-nowrap border-t border-slate-100 px-3 py-2 text-slate-600">
+      {children}
+    </td>
+  ),
+  code: ({ children }) => (
+    <code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[0.9em] text-slate-800">
+      {children}
+    </code>
+  ),
+};
+
+function normalizeEscapedMarkdown(content: string) {
+  return content
+    .replace(/\\\*\\\*([^*\n]+?)\\\*\\\*/g, "**$1**")
+    .replace(/\\__([^_\n]+?)\\__/g, "__$1__")
+    .replace(/\\\*([^*\n]+?)\\\*/g, "*$1*")
+    .replace(/\\_([^_\n]+?)\\_/g, "_$1_")
+    .replace(/\\~\\~([^~\n]+?)\\~\\~/g, "~~$1~~");
+}
 
 const SUGGESTIONS = [
   "How many orders are pending right now?",
@@ -17,8 +66,10 @@ const SUGGESTIONS = [
 
 export function ChatPanel({
   pushToast,
+  canPropose = false,
 }: {
   pushToast: (kind: Toast["kind"], message: string) => void;
+  canPropose?: boolean;
 }) {
   const { messages, loading, error, send, confirmAction, cancelAction } = useChat();
   const [draft, setDraft] = useState("");
@@ -73,8 +124,9 @@ export function ChatPanel({
             </span>
             <p className="mt-4 text-sm font-semibold text-slate-900">How can I help with today’s operations?</p>
             <p className="mt-1.5 text-xs leading-5 text-slate-500">
-              Ask about orders, delays or agent workloads. To move an order or change
-              a priority, the assistant proposes an action you confirm here.
+              {canPropose
+                ? "Ask about orders, delays or agent workloads. To move an order or change a priority, the assistant proposes an action you confirm here."
+                : "Ask about your orders, deliveries or workload. Answers are limited to data this account is authorized to access."}
             </p>
             <div className="mt-5 grid gap-2 sm:grid-cols-3">
               {SUGGESTIONS.map((s) => (
@@ -97,16 +149,25 @@ export function ChatPanel({
             }`}>
               {m.role === "user" ? "YOU" : <Icon name="assistant" size={15} />}
             </span>
-            <div className={`max-w-[min(88%,620px)] ${m.role === "user" ? "text-right" : ""}`}>
+            <div className={`min-w-0 max-w-[min(88%,620px)] ${m.role === "user" ? "text-right" : ""}`}>
               <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
                 {m.role === "user" ? "You" : "Assistant"}
               </p>
-              <div className={`whitespace-pre-wrap rounded-2xl px-4 py-3 text-sm leading-6 ${
+              <div className={`rounded-2xl px-4 py-3 text-sm leading-6 ${
                 m.role === "user"
-                  ? "rounded-tr-md bg-slate-900 text-white"
+                  ? "whitespace-pre-wrap rounded-tr-md bg-slate-900 text-white"
                   : "rounded-tl-md border border-slate-200/80 bg-white text-slate-700 shadow-sm"
               }`}>
-                {m.content}
+                {m.role === "assistant" ? (
+                  <ReactMarkdown
+                    remarkPlugins={[remarkGfm, remarkBreaks]}
+                    components={MARKDOWN_COMPONENTS}
+                  >
+                    {normalizeEscapedMarkdown(m.content)}
+                  </ReactMarkdown>
+                ) : (
+                  m.content
+                )}
               </div>
               {m.action && (
                 <ActionConfirmCard
@@ -158,7 +219,9 @@ export function ChatPanel({
           </button>
         </div>
         <p className="mt-2 text-center text-[10px] text-slate-400">
-          Review and confirm proposed changes before they are applied.
+          {canPropose
+            ? "Review and confirm proposed changes before they are applied."
+            : "Your assistant can only access records authorized for this account."}
         </p>
       </form>
     </section>

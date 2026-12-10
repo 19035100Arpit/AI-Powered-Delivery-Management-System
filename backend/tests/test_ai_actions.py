@@ -346,6 +346,51 @@ def test_agent_loop_dispatches_order_listing_tool(db, monkeypatch):
     assert result["reply"] == "There is one pending order."
 
 
+def test_agent_loop_uses_conversational_synthesis_with_workload_results(db, monkeypatch):
+    admin = _admin(db, "workload-synthesis")
+    agent = _agent(db, 41, max_active=1)
+    _order(db, status="ASSIGNED", agent_id=agent.id)
+    calls = {"n": 0}
+    previous_history = [
+        {"role": "user", "content": "Show me the delivery team's workload."},
+        {"role": "assistant", "content": "One agent is currently at capacity."},
+    ]
+
+    def fake_completion(messages, tools=None):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            assert any(
+                message.get("role") == "system"
+                and "Use a Markdown table only when the user asks for detailed records" in message["content"]
+                for message in messages
+            )
+            assert any(
+                message.get("role") == "system"
+                and "For a follow-up, answer only the new question" in message["content"]
+                for message in messages
+            )
+            return _StubResponse(_StubMessage(tool_calls=[
+                _StubCall("workload-1", "get_agent_workloads", "{}")
+            ]))
+
+        assert previous_history[0] in messages
+        tool_message = next(message for message in messages if message.get("role") == "tool")
+        workload = json.loads(tool_message["content"])["agents"]
+        assert len(workload) == 1
+        assert workload[0]["active_orders"] == workload[0]["max_active"] == 1
+        return _StubResponse(_StubMessage(
+            content="No one can take another delivery right now."
+        ))
+
+    monkeypatch.setattr(agent_loop, "chat_completion", fake_completion)
+    result = agent_loop.run_agent_loop(
+        db, admin.id,
+        [*previous_history, {"role": "user", "content": "Which ones can take a delivery?"}],
+    )
+
+    assert result["reply"] == "No one can take another delivery right now."
+
+
 def test_agent_loop_step_limit(db, monkeypatch):
     """A model that always calls tools hits LLM_MAX_STEPS -> polite failure."""
     admin = _admin(db, "8")

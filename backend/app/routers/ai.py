@@ -1,4 +1,4 @@
-"""AI assistant endpoints (Section 10) — admin only.
+"""AI assistant endpoints: role-scoped chat and admin-only action confirmation.
 
 POST /ai/chat           -> run the agent loop, return {reply, pending_action?}
 POST /ai/actions/{id}/confirm -> re-validate, EXECUTE via the same admin
@@ -15,7 +15,7 @@ import json
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from ..db import get_db
@@ -31,10 +31,10 @@ router = APIRouter(prefix="/ai", tags=["ai"])
 
 
 class ChatRequest(BaseModel):
-    message: str
+    message: str = Field(max_length=4000)
     # Optional prior transcript so the client can hold multi-turn context.
     # Capped to keep payloads sane; the loop prepends its system prompt.
-    history: list[dict] = []
+    history: list[dict] = Field(default_factory=list)
 
 
 def _action_or_404(db: Session, action_id: int, admin: User) -> PendingAction:
@@ -50,20 +50,26 @@ def _action_or_404(db: Session, action_id: int, admin: User) -> PendingAction:
 def chat(
     body: ChatRequest,
     db: Session = Depends(get_db),
-    admin: User = Depends(require_role("admin")),
+    user: User = Depends(require_role("admin", "business", "agent")),
 ):
-    """One assistant turn. Returns the reply text and, when the assistant
-    proposed an action, its pending_action summary for a confirm card."""
-    result = run_agent_loop(db, admin.id, [
-        *body.history[-20:],  # cap context
+    """Run a role-scoped assistant turn; only admins receive action tools."""
+    history = [
+        {"role": item["role"], "content": item["content"][:4000]}
+        for item in body.history[-20:]
+        if isinstance(item, dict)
+        and item.get("role") in {"user", "assistant"}
+        and isinstance(item.get("content"), str)
+    ]
+    result = run_agent_loop(db, user.id, [
+        *history,
         {"role": "user", "content": body.message},
-    ])
+    ], role=user.role)
     db.commit()  # proposals (pending_actions) written by tools, if any
 
     payload: dict = {"reply": result["reply"]}
     if result.get("pending_action_id"):
         action = db.get(PendingAction, result["pending_action_id"])
-        if action is not None and action.admin_id == admin.id:
+        if action is not None and action.admin_id == user.id and user.role == "admin":
             payload["pending_action"] = {
                 "id": action.id,
                 "type": action.type,

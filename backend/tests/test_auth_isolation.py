@@ -98,7 +98,7 @@ def test_public_endpoints_open(client, method, path):
 
 # (role, endpoint group the role must NOT reach) -> expected 403
 ROLE_CROSSING = [
-    # business must not touch admin / agent / ai endpoints
+    # business must not touch admin / agent endpoints
     ("business", "get", "/admin/metrics"),
     ("business", "get", "/admin/orders"),
     ("business", "get", "/admin/agents"),
@@ -110,13 +110,11 @@ ROLE_CROSSING = [
     ("business", "post", "/agent/orders/1/reject"),
     ("business", "post", "/agent/orders/1/status"),
     ("business", "post", "/agent/availability"),
-    ("business", "post", "/ai/chat"),
-    # agent must not create orders (business-only) nor use admin/ai
+    # agent must not create orders (business-only) nor use admin endpoints
     ("agent", "post", "/orders"),
     ("agent", "get", "/orders"),
     ("agent", "get", "/admin/metrics"),
     ("agent", "post", "/admin/orders/1/reassign"),
-    ("agent", "post", "/ai/chat"),
     # admin is global-READS-only: business-scoped write endpoints stay closed
     ("admin", "post", "/orders"),
     ("admin", "get", "/orders"),
@@ -134,6 +132,20 @@ def test_role_crossing_gets_403(client, db, role, method, path):
     assert resp.status_code == 403, (
         f"{role}: {method.upper()} {path} -> {resp.status_code} (want 403)"
     )
+
+
+@pytest.mark.parametrize("role", ["business", "agent"])
+def test_scoped_chat_is_available_to_business_and_agents(client, db, monkeypatch, role):
+    from app.llm import agent_loop
+
+    user = _mk_user(db, role, tag="analytics")
+    _login(client, user)
+    monkeypatch.setattr(agent_loop, "llm_configured", lambda: False)
+
+    response = client.post("/ai/chat", json={"message": "Show my delivery statistics"})
+
+    assert response.status_code == 200
+    assert "not configured" in response.json()["reply"].lower()
 
 
 # --------------------------------------------------- business <-> business --
