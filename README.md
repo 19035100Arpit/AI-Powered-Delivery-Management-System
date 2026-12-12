@@ -574,7 +574,7 @@ DeliveryOS is distributed under the MIT License. See the complete
 
 ## 24. Author
 
-**Arpit Tripathi**
+**Arpit Tripathi AI/ML Engineer at indigo**
 
 ## 25. Repository
 
